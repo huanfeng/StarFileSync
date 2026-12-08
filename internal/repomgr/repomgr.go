@@ -68,7 +68,8 @@ func New(cfg config.Config, st *store.Store) *Manager {
 // 备份默认永久保留（裁定 R8）：KeepLatest 设为 math.MaxInt32，其余 Keep* 显式设为 0。
 // 显式值会覆盖 kopia 内置的默认保留规则（latest 10 / daily 7 …），因此即使用户直接用官方
 // kopia CLI 执行 snapshot create（会自动 expire），也不会删除任何快照。
-// 运行器同样从不调用 kopia 的自动 expire，只有用户显式配置保留策略时才清理快照。
+// 运行器每次运行后都会应用保留策略（裁定 R9），但在此全局策略下只会清理过期的未完成快照；
+// 只有用户为任务显式配置保留策略（写入源目录级策略）时才会删除完整快照。
 func DefaultGlobalPolicy() *policy.Policy {
 	return &policy.Policy{
 		RetentionPolicy: policy.RetentionPolicy{
