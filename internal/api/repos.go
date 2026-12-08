@@ -34,20 +34,56 @@ func (s *Server) toRepoDTO(ctx context.Context, r store.Repo) repoDTO {
 		RetentionWarning: s.retentionWarning(ctx, r.ID)}
 }
 
+const (
+	retentionCheckTimeout = 3 * time.Second // 单个仓库检查最长等待
+	retentionFailTTL      = 5 * time.Minute // 检查失败（含超时）后不再重试的时间
+)
+
+// retentionEntry 是 globalForever 缓存的值：成功结果长期有效；失败结果只缓存到 failUntil。
+type retentionEntry struct {
+	forever   bool
+	failed    bool
+	failUntil time.Time
+}
+
 // retentionWarning 报告仓库全局保留策略是否不是永久保留。结果按仓库缓存（进程内），
-// 避免每次列出仓库都打开所有仓库；读取失败时不告警也不缓存，下次再试。
+// 避免每次列出仓库都打开所有仓库。远端不可达时每次检查最多等 3 秒，
+// 失败按「不告警」缓存 5 分钟，避免整个仓库页被拖住。
 // 用 kopia CLI 改了全局策略后，重启 wfs 或重新连接仓库即可刷新。
 func (s *Server) retentionWarning(ctx context.Context, repoID string) bool {
 	if v, ok := s.globalForever.Load(repoID); ok {
-		return !v.(bool)
+		e := v.(retentionEntry)
+		if !e.failed {
+			return !e.forever
+		}
+		if time.Now().Before(e.failUntil) {
+			return false
+		}
 	}
-	forever, err := s.d.Repos.GlobalRetentionIsForever(ctx, repoID)
-	if err != nil {
-		slog.Warn("api: check global retention", "repo", repoID, "err", err)
+	cctx, cancel := context.WithTimeout(ctx, retentionCheckTimeout)
+	defer cancel()
+	type result struct {
+		forever bool
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		f, err := s.d.Repos.GlobalRetentionIsForever(cctx, repoID)
+		ch <- result{f, err}
+	}()
+	var res result
+	select {
+	case res = <-ch:
+	case <-cctx.Done():
+		res.err = cctx.Err()
+	}
+	if res.err != nil {
+		slog.Warn("api: check global retention", "repo", repoID, "err", res.err)
+		s.globalForever.Store(repoID, retentionEntry{failed: true, failUntil: time.Now().Add(retentionFailTTL)})
 		return false
 	}
-	s.globalForever.Store(repoID, forever)
-	return !forever
+	s.globalForever.Store(repoID, retentionEntry{forever: res.forever})
+	return !res.forever
 }
 
 type repoReq struct {
@@ -64,6 +100,8 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// 顺序检查：rclone 的 obscure 有未加锁的全局状态，并发打开仓库会触发数据竞争。
+	// 不可达的仓库每个最多等 3 秒，并缓存失败，所以只有首次列出才会慢。
 	out := make([]repoDTO, 0, len(list))
 	for _, x := range list {
 		out = append(out, s.toRepoDTO(r.Context(), x))

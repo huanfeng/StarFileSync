@@ -50,6 +50,7 @@ type testEnv struct {
 	st     *store.Store
 	m      *repomgr.Manager
 	clock  *time.Time
+	deps   Deps
 }
 
 func newEnv(t *testing.T) *testEnv {
@@ -65,10 +66,11 @@ func newEnv(t *testing.T) *testEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Start(ctx)
 	nt := notify.New(st, notify.DefaultSenders(), time.Now)
-	s := New(Deps{Store: st, Repos: m, Runner: r, Notifier: nt, NodeName: cfg.NodeName})
+	deps := Deps{Store: st, Repos: m, Runner: r, Notifier: nt, NodeName: cfg.NodeName}
+	s := New(deps)
 	srv := httptest.NewServer(s.Handler())
 	jar, _ := cookiejar.New(nil)
-	e := &testEnv{t: t, srv: srv, client: &http.Client{Jar: jar}, st: st, m: m}
+	e := &testEnv{t: t, srv: srv, client: &http.Client{Jar: jar}, st: st, m: m, deps: deps}
 	t.Cleanup(func() {
 		srv.Close()
 		cancel()
@@ -286,6 +288,45 @@ func TestAPI_RepoRetentionWarning(t *testing.T) {
 	}
 	if w := warnings(); !w[r2.ID] {
 		t.Errorf("list: retentionWarning for connected repo = false, want true: %v", w)
+	}
+}
+
+// 远端不可达（连接可建立但永不应答）时，仓库列表不能被 retentionWarning 拖住。
+func TestAPI_RepoListUnreachableFast(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	var ids []string
+	for _, sub := range []string{"a"} {
+		r, code := e.repo(ep, sub, "pw")
+		if code != 201 {
+			t.Fatalf("create = %d", code)
+		}
+		ids = append(ids, r.ID)
+	}
+	// 把端点换成一个永不应答的 webdav 服务（直接写 store，绕过 API 的位置修改限制）。
+	done := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-done }))
+	t.Cleanup(func() { close(done); hang.Close() })
+	if err := e.st.PutEndpoint(context.Background(), endpoint.Endpoint{ID: ep, Name: "dead", Kind: endpoint.KindWebDAV,
+		Path: "x", Params: map[string]string{"url": hang.URL, "user": "u"}, Secrets: map[string]string{"pass": "p"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 新建 Server，丢弃创建仓库时填充的保留策略缓存。
+	srv2 := httptest.NewServer(New(e.deps).Handler())
+	t.Cleanup(srv2.Close)
+	e.srv = srv2
+	e.call("POST", "/api/login", map[string]any{"password": "admin-pass-1"}, 200, nil)
+	for i := 0; i < 2; i++ { // 第二次应命中失败缓存，同样要快
+		start := time.Now()
+		var list []map[string]any
+		e.call("GET", "/api/repos", nil, 200, &list)
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("GET /api/repos took %v, want < 5s", d)
+		}
+		if len(list) != len(ids) {
+			t.Fatalf("list = %d repos, want %d", len(list), len(ids))
+		}
 	}
 }
 
