@@ -1,0 +1,244 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/wind-filesync/internal/store"
+)
+
+type repoDTO struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	EndpointID string    `json:"endpointId"`
+	SubPath    string    `json:"subPath"`
+	Maintainer bool      `json:"maintainer"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+func toRepoDTO(r store.Repo) repoDTO {
+	return repoDTO{ID: r.ID, Name: r.Name, EndpointID: r.EndpointID, SubPath: r.SubPath, Maintainer: r.Maintainer, CreatedAt: r.CreatedAt}
+}
+
+type repoReq struct {
+	Name       string `json:"name"`
+	EndpointID string `json:"endpointId"`
+	SubPath    string `json:"subPath"`
+	Password   string `json:"password"`
+	Mode       string `json:"mode"`
+}
+
+func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Store.ListRepos(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	out := make([]repoDTO, 0, len(list))
+	for _, x := range list {
+		out = append(out, toRepoDTO(x))
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
+	var req repoReq
+	if err := decode(w, r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeErr(w, badf("name is required"))
+		return
+	}
+	if req.Password == "" {
+		writeErr(w, badf("password is required"))
+		return
+	}
+	if req.Mode != "create" && req.Mode != "connect" {
+		writeErr(w, badf("mode must be \"create\" or \"connect\""))
+		return
+	}
+	if _, err := s.d.Store.GetEndpoint(r.Context(), req.EndpointID); err != nil {
+		writeErr(w, badf("endpoint %q does not exist", req.EndpointID))
+		return
+	}
+	repo := store.Repo{ID: uuid.NewString(), Name: req.Name, EndpointID: req.EndpointID, SubPath: req.SubPath, Password: req.Password}
+	var err error
+	if req.Mode == "create" {
+		err = s.d.Repos.Create(r.Context(), repo)
+	} else {
+		err = s.d.Repos.Connect(r.Context(), repo)
+	}
+	if err != nil {
+		// 已有仓库(409)等已识别的错误走统一映射；其余（密码错误、端点不可达等）按 400 返回原因。
+		if mapped := classify(err); mapped != nil {
+			writeErr(w, mapped)
+			return
+		}
+		writeErr(w, badf("%v", err))
+		return
+	}
+	got, err := s.d.Store.GetRepo(r.Context(), repo.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.d.Runner.Reload()
+	writeJSON(w, http.StatusCreated, toRepoDTO(got))
+}
+
+// deleteRepo 只断开连接（本机记录与配置），绝不删除远端数据。
+func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.repo(w, r); !ok {
+		return
+	}
+	if err := s.d.Repos.Disconnect(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.d.Runner.Reload()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// repo 取路径中的仓库，不存在时写 404。
+func (s *Server) repo(w http.ResponseWriter, r *http.Request) (store.Repo, bool) {
+	rp, err := s.d.Store.GetRepo(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return rp, false
+	}
+	return rp, true
+}
+
+// recovery 输出「导出恢复信息」：端点类型、非敏感参数与官方 kopia CLI 连接命令。
+// 命令中的密码与凭据一律用占位符，不含任何真实秘密。
+func (s *Server) recovery(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.repo(w, r)
+	if !ok {
+		return
+	}
+	e, err := s.d.Store.GetEndpoint(r.Context(), rp.EndpointID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	text, err := recoveryText(rp, e)
+	if err != nil {
+		writeErr(w, badf("%v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="recovery.txt"`)
+	fmt.Fprint(w, text)
+}
+
+func recoveryText(rp store.Repo, e endpoint.Endpoint) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "仓库: %s\n端点: %s (%s)\n", rp.Name, e.Name, e.Kind)
+	if rp.SubPath != "" {
+		fmt.Fprintf(&b, "子路径: %s\n", rp.SubPath)
+	}
+	fmt.Fprintf(&b, "路径: %s\n", e.Path)
+	for _, k := range sortedKeys(e.Params) {
+		fmt.Fprintf(&b, "参数 %s: %s\n", k, e.Params[k])
+	}
+	b.WriteString("\n仓库密码、访问密钥等敏感信息不在此导出，请从你的密码管理处取回，替换下面命令中的 <…> 占位符。\n")
+	b.WriteString("使用官方 kopia 命令行即可直接打开此仓库:\n\n")
+
+	switch e.Kind {
+	case endpoint.KindLocal:
+		fmt.Fprintf(&b, "kopia repo connect filesystem --path %s --password <PASSWORD>\n", filepath.Join(e.Path, rp.SubPath))
+	case endpoint.KindS3:
+		full := strings.Trim(path.Join(e.Path, rp.SubPath), "/")
+		bucket, prefix, _ := strings.Cut(full, "/")
+		if prefix != "" {
+			prefix += "/"
+		}
+		host, noTLS, err := s3Host(e.Params["endpoint"])
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "kopia repo connect s3 --bucket %s", bucket)
+		if prefix != "" {
+			fmt.Fprintf(&b, " --prefix %s", prefix)
+		}
+		fmt.Fprintf(&b, " --endpoint %s", host)
+		if noTLS {
+			b.WriteString(" --disable-tls")
+		}
+		if reg := e.Params["region"]; reg != "" {
+			fmt.Fprintf(&b, " --region %s", reg)
+		}
+		b.WriteString(" --access-key <ACCESS_KEY> --secret-access-key <SECRET_KEY> --password <PASSWORD>\n")
+	case endpoint.KindWebDAV:
+		base := strings.TrimRight(e.Params["url"], "/")
+		full := strings.Trim(path.Join(e.Path, rp.SubPath), "/")
+		if full != "" {
+			base += "/" + full
+		}
+		fmt.Fprintf(&b, "kopia repo connect webdav --url %s --webdav-username %s --webdav-password <WEBDAV_PASSWORD> --password <PASSWORD>\n",
+			base, e.Params["user"])
+	case endpoint.KindSMB:
+		share, dir, _ := strings.Cut(strings.Trim(e.Path, "/"), "/")
+		fmt.Fprintf(&b, "此仓库位于 SMB 共享 //%s/%s（用户 %s）。先把它挂载到本机，例如:\n", e.Params["host"], share, e.Params["user"])
+		b.WriteString("  mount -t cifs //" + e.Params["host"] + "/" + share + " /mnt/wfs -o username=" + e.Params["user"] + "\n")
+		b.WriteString("然后对挂载后的路径执行:\n\n")
+		fmt.Fprintf(&b, "kopia repo connect filesystem --path %s --password <PASSWORD>\n",
+			path.Join("/mnt/wfs", dir, rp.SubPath))
+	default:
+		return "", fmt.Errorf("unsupported endpoint kind %q", e.Kind)
+	}
+	return b.String(), nil
+}
+
+// s3Host 解析 s3 端点的 endpoint 参数，返回主机（含端口）及是否为明文 http。
+// 逻辑与 internal/blobstore 的同名未导出函数保持一致（该包不导出，且调用 kopia 的代码不宜扩散到此处）。
+func s3Host(raw string) (host string, noTLS bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "s3.amazonaws.com", false, nil
+	}
+	if !strings.Contains(raw, "://") {
+		h, _, _ := strings.Cut(raw, "/")
+		return h, false, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("invalid s3 endpoint %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		noTLS = true
+	case "https":
+	default:
+		return "", false, fmt.Errorf("invalid s3 endpoint %q: unsupported scheme %q", raw, u.Scheme)
+	}
+	if u.Host == "" {
+		return "", false, fmt.Errorf("invalid s3 endpoint %q: missing host", raw)
+	}
+	return u.Host, noTLS, nil
+}
+
+// sortedKeys 返回可安全展示的参数名（排序；名字像凭据的参数不展示）。
+func sortedKeys(m map[string]string) []string {
+	var keys []string
+	for k := range m {
+		l := strings.ToLower(k)
+		if strings.Contains(l, "key") || strings.Contains(l, "pass") || strings.Contains(l, "secret") || strings.Contains(l, "token") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
