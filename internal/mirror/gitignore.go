@@ -30,19 +30,28 @@ func gitignoreToRclone(patterns []string) []string {
 		}
 		dirOnly := strings.HasSuffix(p, "/")
 		p = strings.TrimSuffix(p, "/")
-		if rest, ok := strings.CutPrefix(p, "**/"); ok && !strings.Contains(rest, "/") {
-			p = rest
+		// "**/x" 去掉前缀即任意层级；"**/a/b" 余下部分自身含 "/"，需同时给出锚定到根的
+		// "/a/b" 和任意深度的 "/**/a/b"（rclone 的 "/**/" 不匹配根下的直接子项）。
+		cands := []string{p}
+		if rest, ok := strings.CutPrefix(p, "**/"); ok {
+			if strings.Contains(rest, "/") {
+				cands = []string{"/" + strings.TrimPrefix(rest, "/"), "/**/" + strings.TrimPrefix(rest, "/")}
+			} else {
+				cands = []string{rest}
+			}
 		}
-		if p == "" {
-			continue
-		}
-		if strings.Contains(p, "/") && !strings.HasPrefix(p, "/") {
-			p = "/" + p
-		}
-		if dirOnly {
-			out = append(out, p+"/")
-		} else {
-			out = append(out, p, p+"/")
+		for _, c := range cands {
+			if c == "" {
+				continue
+			}
+			if strings.Contains(c, "/") && !strings.HasPrefix(c, "/") {
+				c = "/" + c
+			}
+			if dirOnly {
+				out = append(out, c+"/")
+			} else {
+				out = append(out, c, c+"/")
+			}
 		}
 	}
 	return out

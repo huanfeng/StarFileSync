@@ -20,8 +20,9 @@ func TestGitignoreToRclone(t *testing.T) {
 		{[]string{"logs/"}, []string{"logs/"}},
 		{[]string{"/out/"}, []string{"/out/"}},
 		{[]string{"**/foo"}, []string{"foo", "foo/"}},
-		{[]string{"**/a/b"}, []string{"/**/a/b", "/**/a/b/"}},
+		{[]string{"**/a/b"}, []string{"/a/b", "/a/b/", "/**/a/b", "/**/a/b/"}},
 		{[]string{"  x  ", "", "   ", "# comment", "!keep.tmp"}, []string{"x", "x/"}},
+		{[]string{"**/a/b/"}, []string{"/a/b/", "/**/a/b/"}},
 		{[]string{"/"}, nil},
 	}
 	for _, c := range cases {
@@ -86,5 +87,29 @@ func TestMirror_ExcludedDirNotDeletedOnTarget(t *testing.T) {
 	}
 	if _, ok := readFile(t, f.dstDir, "a.txt"); !ok {
 		t.Error("a.txt not copied")
+	}
+}
+
+// `**/a/b` 在 gitignore 中匹配任意深度（含根）下的 a/b。
+func TestMirror_DoubleStarPrefixMatchesRoot(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "keep.txt", "k")
+	writeFile(t, f.srcDir, "a/b", "root")
+	writeFile(t, f.srcDir, "x/a/b", "deep")
+	writeFile(t, f.srcDir, "x/a/c", "other")
+	f.options.Excludes = []string{"**/a/b"}
+	res := f.run()
+	if res.Status != StatusSuccess {
+		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
+	}
+	for _, rel := range []string{"a/b", "x/a/b"} {
+		if _, ok := readFile(t, f.dstDir, rel); ok {
+			t.Errorf("%s 应被排除", rel)
+		}
+	}
+	for _, rel := range []string{"keep.txt", "x/a/c"} {
+		if _, ok := readFile(t, f.dstDir, rel); !ok {
+			t.Errorf("%s 应被镜像", rel)
+		}
 	}
 }
