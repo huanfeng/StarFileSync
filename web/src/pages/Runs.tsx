@@ -21,7 +21,7 @@ export function Runs() {
   }, [offset])
 
   const taskName = (id: string) => tasks.find((t) => t.id === id)?.name ?? id
-  const expandable = (r: Run) => r.status === 'partial' || r.status === 'failed'
+  const expandable = (r: Run) => r.status === 'partial' || r.status === 'failed' || r.status === 'blocked'
 
   return (
     <>
@@ -31,6 +31,7 @@ export function Runs() {
         <thead className="bg-gray-50 text-gray-600">
           <tr>
             <th className="px-3 py-2">任务</th>
+            <th className="px-3 py-2">目标</th>
             <th className="px-3 py-2">状态</th>
             <th className="px-3 py-2">开始</th>
             <th className="px-3 py-2">结束</th>
@@ -45,6 +46,7 @@ export function Runs() {
             <Fragment key={r.id}>
               <tr className="border-t border-gray-100">
                 <td className="px-3 py-2">{taskName(r.taskId)}</td>
+                <td className="px-3 py-2">{r.targetKind === 'endpoint' ? '端点' : '仓库'}</td>
                 <td className="px-3 py-2">
                   <StatusBadge status={r.status} />
                 </td>
@@ -63,7 +65,7 @@ export function Runs() {
               </tr>
               {open === r.id && (
                 <tr className="bg-gray-50">
-                  <td colSpan={8} className="px-3 py-2 text-sm">
+                  <td colSpan={9} className="px-3 py-2 text-sm">
                     {r.message && <p className="mb-2 whitespace-pre-wrap text-gray-700">{r.message}</p>}
                     {r.failedPaths.length > 0 && (
                       <ul className="list-disc pl-5 font-mono text-xs text-gray-600">
@@ -79,7 +81,7 @@ export function Runs() {
           ))}
           {runs.length === 0 && (
             <tr>
-              <td colSpan={8} className="px-3 py-4 text-gray-500">
+              <td colSpan={9} className="px-3 py-4 text-gray-500">
                 暂无运行记录
               </td>
             </tr>

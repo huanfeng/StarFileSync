@@ -41,17 +41,39 @@ export interface Retention {
   keepWeekly: number
   keepMonthly: number
 }
+export interface MirrorTarget {
+  endpointId: string
+  subPath: string
+}
+export interface MirrorOptions {
+  deleteMinFiles: number
+  deleteRatio: number
+  trashDays: number
+}
 export interface Task {
   id: string
   name: string
+  mode: 'backup' | 'mirror'
+  /** 空 = 本机源 */
+  sourceEndpointId: string
   sourcePath: string
   targetRepoIds: string[]
+  mirrorTargets: MirrorTarget[]
+  mirror: MirrorOptions
+  watch: boolean
   schedule: Schedule
   excludes: string[]
   retention: Retention | null
   enabled: boolean
 }
-export type TaskInput = Omit<Task, 'id'>
+/** 备份任务不带 mirrorTargets/mirror，镜像任务不带 targetRepoIds/retention（服务端拒绝） */
+export type TaskInput = Omit<Task, 'id' | 'targetRepoIds' | 'mirrorTargets' | 'mirror' | 'retention' | 'sourceEndpointId'> & {
+  sourceEndpointId?: string
+  targetRepoIds?: string[]
+  mirrorTargets?: MirrorTarget[]
+  mirror?: MirrorOptions
+  retention?: Retention | null
+}
 
 export interface TaskStatus {
   taskId: string
@@ -61,11 +83,16 @@ export interface TaskStatus {
   progress: null | { hashedFiles: number; hashedBytes: number; uploadedBytes: number; currentPath: string }
   lastStatus: string
   lastFinished: string | null
+  blocked: boolean
+  blockedMessage: string
+  watchDegraded: boolean
+  mirrorProgress: null | { checkedFiles: number; transferredFiles: number; transferredBytes: number; deletes: number }
 }
 export interface Run {
   id: number
   taskId: string
   repoId: string
+  targetKind: 'repo' | 'endpoint'
   status: string
   startedAt: string
   finishedAt: string | null
@@ -103,6 +130,20 @@ export interface RestoreResult {
   dirs: number
   bytes: number
 }
+
+export interface NotifyChannel {
+  id: string
+  name: string
+  kind: 'feishu' | 'webhook'
+  url: string
+  secret: string
+  mode: 'every' | 'throttle' | 'digest'
+  throttleMinutes: number
+  digestAt: string
+  notifyRecovery: boolean
+  enabled: boolean
+}
+export type NotifyChannelInput = Omit<NotifyChannel, 'id'>
 
 export class ApiError extends Error {
   status: number
@@ -167,10 +208,23 @@ export const api = {
   updateTask: (id: string, t: TaskInput) => request<Task>('PUT', `/api/tasks/${id}`, t),
   deleteTask: (id: string) => request<void>('DELETE', `/api/tasks/${id}`),
   runTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/run`),
+  confirmTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/confirm`),
+
+  listNotifyChannels: () => request<NotifyChannel[]>('GET', '/api/notify/channels'),
+  createNotifyChannel: (c: NotifyChannelInput) => request<NotifyChannel>('POST', '/api/notify/channels', c),
+  updateNotifyChannel: (id: string, c: NotifyChannelInput) =>
+    request<NotifyChannel>('PUT', `/api/notify/channels/${id}`, c),
+  deleteNotifyChannel: (id: string) => request<void>('DELETE', `/api/notify/channels/${id}`),
+  testNotifyChannel: (id: string) =>
+    request<{ ok: boolean; error: string }>('POST', `/api/notify/channels/${id}/test`),
 
   status: () => request<TaskStatus[]>('GET', '/api/status'),
   listRuns: (limit: number, offset: number) => request<Run[]>('GET', `/api/runs?limit=${limit}&offset=${offset}`),
-  listSnapshots: (repoId: string) => request<Snapshot[]>('GET', `/api/repos/${repoId}/snapshots`),
+  listSnapshots: (repoId: string, taskId?: string) =>
+    request<Snapshot[]>(
+      'GET',
+      `/api/repos/${repoId}/snapshots${taskId ? `?task=${encodeURIComponent(taskId)}` : ''}`,
+    ),
   lsSnapshot: (repoId: string, snap: string, path: string, offset: number, limit: number) =>
     request<LsResult>(
       'GET',
