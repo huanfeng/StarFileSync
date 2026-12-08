@@ -1,9 +1,12 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +22,7 @@ import (
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
+	"github.com/huanfeng/wind-filesync/internal/browse"
 	"github.com/huanfeng/wind-filesync/internal/config"
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
@@ -353,5 +357,18 @@ func TestBackup_ResumesAfterCancel(t *testing.T) {
 	files := snapshotFiles(t, openRepo(t, m), mans[0])
 	if files["big.bin"] != size {
 		t.Errorf("big.bin size in snapshot = %d, want %d", files["big.bin"], size)
+	}
+	// 内容必须与源一致（续传复用的块不能损坏文件）。
+	r, _, err := browse.OpenFile(context.Background(), m, testRepo, string(mans[0].ID), "big.bin")
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer r.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		t.Fatalf("read snapshot file: %v", err)
+	}
+	if got, want := h.Sum(nil), sha256.Sum256(buf); !bytes.Equal(got, want[:]) {
+		t.Errorf("big.bin sha256 = %x, want %x", got, want)
 	}
 }
