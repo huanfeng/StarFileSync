@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/content"
+	"github.com/kopia/kopia/repo/maintenance"
 	"github.com/kopia/kopia/snapshot/policy"
 
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
@@ -63,10 +65,20 @@ func New(cfg config.Config, st *store.Store) *Manager {
 
 // DefaultGlobalPolicy 返回新仓库写入的全局策略。
 //
-// 保留策略的 Keep* 字段全部为 nil：备份默认永久保留，运行器也从不调用 kopia 的自动 expire，
-// 只有用户显式配置保留策略时才清理快照。
+// 备份默认永久保留（裁定 R8）：KeepLatest 设为 math.MaxInt32，其余 Keep* 显式设为 0。
+// 显式值会覆盖 kopia 内置的默认保留规则（latest 10 / daily 7 …），因此即使用户直接用官方
+// kopia CLI 执行 snapshot create（会自动 expire），也不会删除任何快照。
+// 运行器同样从不调用 kopia 的自动 expire，只有用户显式配置保留策略时才清理快照。
 func DefaultGlobalPolicy() *policy.Policy {
 	return &policy.Policy{
+		RetentionPolicy: policy.RetentionPolicy{
+			KeepLatest:  optInt(math.MaxInt32),
+			KeepHourly:  optInt(0),
+			KeepDaily:   optInt(0),
+			KeepWeekly:  optInt(0),
+			KeepMonthly: optInt(0),
+			KeepAnnual:  optInt(0),
+		},
 		ErrorHandlingPolicy: policy.ErrorHandlingPolicy{
 			IgnoreFileErrors: policy.NewOptionalBool(true),
 		},
@@ -78,7 +90,12 @@ func DefaultGlobalPolicy() *policy.Policy {
 	}
 }
 
-// Create 在 r 指定的端点/子路径上初始化新仓库，写入默认全局策略、连接并保存到 store（Maintainer=true）。
+func optInt(v int) *policy.OptionalInt {
+	o := policy.OptionalInt(v)
+	return &o
+}
+
+// Create 在 r 指定的端点/子路径上初始化新仓库，连接、写入默认全局策略与维护参数（属主 wfs@<节点名>）并保存到 store（Maintainer=true）。
 // r.ID 为空时自动生成。目标已有仓库时返回 ErrRepoExists，且不改动目标的任何数据。
 //
 // 初始化成功但后续步骤失败时，不删除远端数据（只清理本地配置），返回错误；用户可稍后用 Connect 连接。
@@ -121,9 +138,9 @@ func (m *Manager) Create(ctx context.Context, r store.Repo) error {
 	if err := m.connect(ctx, cfgFile, st, r); err != nil {
 		return fmt.Errorf("repomgr: repository initialized but connect failed (remote data kept; use connect): %w", err)
 	}
-	if err := m.writeDefaultPolicy(ctx, cfgFile, r.Password); err != nil {
+	if err := m.writeRepoDefaults(ctx, cfgFile, r.Password); err != nil {
 		m.dropLocalConfig(ctx, r.ID)
-		return fmt.Errorf("repomgr: repository initialized but writing default policy failed (remote data kept): %w", err)
+		return fmt.Errorf("repomgr: repository initialized but writing default policy/maintenance params failed (remote data kept): %w", err)
 	}
 	r.Maintainer = true
 	if err := m.st.PutRepo(ctx, r); err != nil {
@@ -263,16 +280,26 @@ func (m *Manager) connect(ctx context.Context, cfgFile string, st blob.Storage, 
 	})
 }
 
-func (m *Manager) writeDefaultPolicy(ctx context.Context, cfgFile, password string) error {
+func (m *Manager) writeRepoDefaults(ctx context.Context, cfgFile, password string) error {
 	rep, err := repo.Open(ctx, cfgFile, password, &repo.Options{})
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
 	defer rep.Close(ctx)
 	//nolint:wrapcheck
-	return repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "wfs:default-policy"},
+	return repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "wfs:init-repository"},
 		func(ctx context.Context, w repo.RepositoryWriter) error {
-			return policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, DefaultGlobalPolicy())
+			if err := policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, DefaultGlobalPolicy()); err != nil {
+				return fmt.Errorf("set global policy: %w", err)
+			}
+			// 与 `kopia repo create` 相同：维护属主设为本客户端（wfs@<节点名>）。
+			// 属主为空时 kopia 自动维护会静默跳过；已有维护参数时官方 CLI 也不会改写属主。
+			p := maintenance.DefaultParams()
+			p.Owner = w.ClientOptions().UsernameAtHost()
+			if err := maintenance.SetParams(ctx, w, &p); err != nil {
+				return fmt.Errorf("set maintenance params: %w", err)
+			}
+			return nil
 		})
 }
 

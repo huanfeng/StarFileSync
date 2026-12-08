@@ -3,14 +3,19 @@ package repomgr
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/maintenance"
+	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
@@ -138,8 +143,89 @@ func TestCreate_WritesDefaultGlobalPolicy(t *testing.T) {
 	if pol.CompressionPolicy.CompressorName != "zstd" || pol.CompressionPolicy.MinSize != 4096 {
 		t.Errorf("stored compression policy = %+v", pol.CompressionPolicy)
 	}
-	if pol.RetentionPolicy.KeepLatest != nil || pol.RetentionPolicy.KeepDaily != nil {
-		t.Errorf("stored retention policy must leave Keep* unset: %+v", pol.RetentionPolicy)
+	// 仓库里的有效策略（与 kopia 内置默认值合并后）必须是"永久保留"。
+	eff, _, _, err := policy.GetEffectivePolicy(ctx, rep, snapshot.SourceInfo{Host: "n", UserName: "wfs", Path: "/data"})
+	if err != nil {
+		t.Fatalf("GetEffectivePolicy: %v", err)
+	}
+	assertKeepForever(t, eff.RetentionPolicy)
+}
+
+func TestCreate_SetsMaintenanceOwner(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "node-a")
+	if err := e.m.Create(ctx, testRepo("r1", "pw")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	rep, err := e.m.Open(ctx, "r1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rep.Close(ctx)
+	has, err := maintenance.HasParams(ctx, rep)
+	if err != nil || !has {
+		t.Fatalf("HasParams = %v, %v; want true", has, err)
+	}
+	p, err := maintenance.GetParams(ctx, rep)
+	if err != nil {
+		t.Fatalf("GetParams: %v", err)
+	}
+	if p.Owner != "wfs@node-a" {
+		t.Errorf("maintenance Owner = %q, want wfs@node-a", p.Owner)
+	}
+	if !p.QuickCycle.Enabled || !p.FullCycle.Enabled {
+		t.Errorf("maintenance cycles must use kopia defaults (enabled): %+v", p)
+	}
+}
+
+func TestConnect_DoesNotTakeMaintenanceOwnership(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "node-a")
+	if err := e.m.Create(ctx, testRepo("r1", "pw")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	e2 := &env{cfg: config.Config{DataDir: t.TempDir(), NodeName: "node-b"}, st: e.st, epRoot: e.epRoot}
+	e2.m = New(e2.cfg, e.st)
+	if err := e2.m.Connect(ctx, testRepo("r2", "pw")); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	rep, err := e2.m.Open(ctx, "r2")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rep.Close(ctx)
+	p, err := maintenance.GetParams(ctx, rep)
+	if err != nil {
+		t.Fatalf("GetParams: %v", err)
+	}
+	if p.Owner != "wfs@node-a" {
+		t.Errorf("Connect changed maintenance Owner to %q", p.Owner)
+	}
+}
+
+// assertKeepForever 断言保留策略不会删除任何快照。
+func assertKeepForever(t *testing.T, r policy.RetentionPolicy) {
+	t.Helper()
+	if r.KeepLatest == nil || *r.KeepLatest != math.MaxInt32 {
+		t.Errorf("KeepLatest = %s, want %d", optStr(r.KeepLatest), math.MaxInt32)
+	}
+	for name, v := range map[string]*policy.OptionalInt{"KeepHourly": r.KeepHourly, "KeepDaily": r.KeepDaily,
+		"KeepWeekly": r.KeepWeekly, "KeepMonthly": r.KeepMonthly, "KeepAnnual": r.KeepAnnual} {
+		if v == nil || *v != 0 {
+			t.Errorf("%s = %s, want explicit 0", name, optStr(v))
+		}
+	}
+	// 行为验证：300 个快照全部保留。
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var ms []*snapshot.Manifest
+	for i := range 300 {
+		ms = append(ms, &snapshot.Manifest{StartTime: fs.UTCTimestamp(base.Add(time.Duration(i) * time.Hour).UnixNano())})
+	}
+	r.ComputeRetentionReasons(ms)
+	for i, m := range ms {
+		if len(m.RetentionReasons) == 0 {
+			t.Fatalf("snapshot %d would be expired", i)
+		}
 	}
 }
 
@@ -375,11 +461,9 @@ func TestDisconnect_InUseKeepsEverything(t *testing.T) {
 
 func TestDefaultPolicy(t *testing.T) {
 	p := DefaultGlobalPolicy()
-	r := p.RetentionPolicy
-	if r.KeepLatest != nil || r.KeepHourly != nil || r.KeepDaily != nil || r.KeepWeekly != nil ||
-		r.KeepMonthly != nil || r.KeepAnnual != nil {
-		t.Errorf("retention Keep* must all be nil: %+v", r)
-	}
+	// 与 kopia 内置默认策略合并后（即 kopia CLI 看到的有效策略）仍是永久保留。
+	eff, _ := policy.MergePolicies([]*policy.Policy{p, policy.DefaultPolicy}, policy.GlobalPolicySourceInfo)
+	assertKeepForever(t, eff.RetentionPolicy)
 	if p.ErrorHandlingPolicy.IgnoreFileErrors == nil || !bool(*p.ErrorHandlingPolicy.IgnoreFileErrors) {
 		t.Error("IgnoreFileErrors must be true")
 	}
@@ -419,4 +503,11 @@ func countFiles(t *testing.T, dir string) int {
 
 func getGlobalPolicy(ctx context.Context, rep repo.Repository) (*policy.Policy, error) {
 	return policy.GetDefinedPolicy(ctx, rep, policy.GlobalPolicySourceInfo)
+}
+
+func optStr(v *policy.OptionalInt) string {
+	if v == nil {
+		return "nil"
+	}
+	return strconv.Itoa(int(*v))
 }

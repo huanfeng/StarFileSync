@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,4 +53,15 @@ func TestKopiaCLICompatible(t *testing.T) {
 	run("repo", "connect", "filesystem", "--path", filepath.Join(e.epRoot, "backup", "main"), "--password", "cli-pw")
 	out := run("policy", "show", "--global")
 	t.Logf("kopia policy show --global:\n%s", out)
+	if !strings.Contains(out, "zstd") {
+		t.Errorf("global policy does not mention zstd")
+	}
+	if !strings.Contains(out, "2147483647") {
+		t.Errorf("global policy does not keep latest 2147483647 snapshots")
+	}
+	maint := run("maintenance", "info")
+	t.Logf("kopia maintenance info:\n%s", maint)
+	if !strings.Contains(maint, "wfs@n") {
+		t.Errorf("maintenance owner is not wfs@n")
+	}
 }
