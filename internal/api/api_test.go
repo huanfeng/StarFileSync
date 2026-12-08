@@ -964,6 +964,37 @@ func TestAPI_ReferencedEndpointLocationChangeRejected(t *testing.T) {
 		t.Fatalf("endpoint = %+v", got)
 	}
 
+	// s3 的 endpoint/bucket、smb 的 share 也是位置字段
+	for _, c := range []struct {
+		id    string
+		kind  endpoint.Kind
+		path  string
+		key   string
+		other string
+	}{
+		{"s3ep", endpoint.KindS3, "bkt/pre", "endpoint", "https://other.example"},
+		{"s3bk", endpoint.KindS3, "bkt/pre", "bucket", "other-bucket"},
+		{"smbep", endpoint.KindSMB, "Public/x", "share", "Other"},
+	} {
+		params := map[string]string{"host": "h", "share": "Public", "endpoint": "https://s3.example", "bucket": "b1"}
+		if err := e.st.PutEndpoint(ctx, endpoint.Endpoint{ID: c.id, Name: c.id, Kind: c.kind, Path: c.path, Params: params}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.PutRepo(ctx, store.Repo{ID: "r" + c.id, Name: "r" + c.id, EndpointID: c.id, Password: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		body := func(v string) map[string]any {
+			p := map[string]string{}
+			for k, x := range params {
+				p[k] = x
+			}
+			p[c.key] = v
+			return map[string]any{"name": c.id, "kind": string(c.kind), "path": c.path, "params": p}
+		}
+		e.call("PUT", "/api/endpoints/"+c.id, body(c.other), 409, nil)
+		e.call("PUT", "/api/endpoints/"+c.id, body(params[c.key]), 200, nil)
+	}
+
 	// 未被引用的端点可以随意改
 	free, _ := e.localEndpoint()
 	e.call("PUT", "/api/endpoints/"+free, map[string]any{"name": "free", "kind": "local", "path": t.TempDir()}, 200, nil)

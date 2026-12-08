@@ -96,21 +96,25 @@ func (s *Server) endpointReferenced(ctx context.Context, id string) (bool, error
 	return false, nil
 }
 
+// locationKeys 是各类端点中决定「指向哪里」的非敏感参数。
+var locationKeys = map[endpoint.Kind][]string{
+	endpoint.KindWebDAV: {"url"},
+	endpoint.KindSMB:    {"host", "share"},
+	endpoint.KindS3:     {"endpoint", "bucket"},
+}
+
 // locationChanged 报告端点修改是否改变了它指向的位置：kind、path，
-// 以及 webdav 的 url、smb 的 host。凭据和其它参数不算。
+// 以及 locationKeys 中的参数（webdav 的 url、smb 的 host/share、s3 的 endpoint/bucket）。
+// 凭据和其它参数不算。
 func locationChanged(old, cur endpoint.Endpoint) bool {
 	if old.Kind != cur.Kind {
 		return true
 	}
-	switch cur.Kind {
-	case endpoint.KindLocal:
+	if cur.Kind == endpoint.KindLocal {
 		return filepath.Clean(old.Path) != filepath.Clean(cur.Path)
-	case endpoint.KindWebDAV:
-		if old.Params["url"] != cur.Params["url"] {
-			return true
-		}
-	case endpoint.KindSMB:
-		if old.Params["host"] != cur.Params["host"] {
+	}
+	for _, k := range locationKeys[cur.Kind] {
+		if old.Params[k] != cur.Params[k] {
 			return true
 		}
 	}
