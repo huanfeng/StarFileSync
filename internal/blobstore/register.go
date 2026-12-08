@@ -1,10 +1,10 @@
-// Package blobstore 把 rclone 后端适配成 kopia 的 blob.Storage。
+// Package blobstore 为 kopia 提供 blob.Storage，仓库布局与 kopia 原生后端字节级兼容，
+// 可直接被官方 kopia CLI 打开：
+//   - local：kopia 原生 filesystem 后端（fsync 后 rename）；
+//   - s3：kopia 原生 s3 后端，对象键 <prefix>/<SubPath>/<blobID>；
+//   - webdav/smb：rclone 后端 + kopia sharded 目录结构（与 kopia filesystem/webdav 后端相同）。
 //
-// 布局与 kopia 原生后端字节级兼容，仓库可直接被官方 kopia CLI 打开：
-//   - local/smb/webdav：sharded 目录结构（与 kopia filesystem/webdav 后端相同）；
-//   - s3：平铺，对象键 <SubPath>/<blobID>（与 kopia s3 后端 prefix=<SubPath>/ 相同）。
-//
-// kopia 配置文件里只记录端点 ID 和子路径；凭据在运行时经 EndpointResolver 取得。
+// 三者在 kopia 配置文件里都只记录 StorageType 与端点 ID、子路径；凭据在运行时经 EndpointResolver 取得。
 package blobstore
 
 import (
@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/kopia/kopia/repo/blob"
-	"github.com/rclone/rclone/fs"
 
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
 )
@@ -57,7 +56,7 @@ func currentResolver() EndpointResolver {
 	return resolver
 }
 
-// New 按 Options 打开存储。端点类型为 s3 时用平铺布局，其余用 sharded 布局。
+// New 按 Options 打开存储：local → kopia filesystem，s3 → kopia s3，webdav/smb → rclone sharded 适配器。
 func New(ctx context.Context, o *Options, isCreate bool) (blob.Storage, error) {
 	resolve := currentResolver()
 	if resolve == nil {
@@ -72,26 +71,18 @@ func New(ctx context.Context, o *Options, isCreate bool) (blob.Storage, error) {
 	}
 
 	opts := Options{EndpointID: o.EndpointID, SubPath: o.SubPath}
-	if isFlatKind(e.Kind) {
-		// kopia 依赖列举时返回的时间戳；rclone s3 默认要对每个对象额外 HEAD 一次读取 mtime 元数据，
-		// 失败时还会退化为 time.Now()。改用服务端 LastModified，与 kopia s3 后端一致。
-		ctx, ci := fs.AddConfig(ctx)
-		ci.UseServerModTime = true
+	switch e.Kind {
+	case endpoint.KindLocal:
+		return newLocalStorage(ctx, e, opts, isCreate)
+	case endpoint.KindS3:
+		return newS3Storage(ctx, e, opts, isCreate)
+	case endpoint.KindWebDAV, endpoint.KindSMB:
 		f, err := endpoint.NewFs(ctx, e, o.SubPath)
 		if err != nil {
 			return nil, fmt.Errorf("blobstore: %w", err)
 		}
-		return newFlatStorage(f, opts), nil
+		return newShardedStorage(ctx, f, opts, isCreate)
+	default:
+		return nil, fmt.Errorf("blobstore: endpoint %q: unsupported kind %q", e.Name, e.Kind)
 	}
-
-	f, err := endpoint.NewFs(ctx, e, o.SubPath)
-	if err != nil {
-		return nil, fmt.Errorf("blobstore: %w", err)
-	}
-	return newShardedStorage(ctx, f, opts, isCreate)
-}
-
-// isFlatKind 报告端点类型是否使用平铺布局。
-func isFlatKind(k endpoint.Kind) bool {
-	return k == endpoint.KindS3
 }

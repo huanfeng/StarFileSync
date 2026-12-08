@@ -61,7 +61,34 @@ func openLocal(t *testing.T, dir string, isCreate bool) blob.Storage {
 	return st
 }
 
+// openRcloneSharded 在本地目录上构造 rclone sharded 适配器（webdav/smb 使用的同一实现）。
+func openRcloneSharded(t *testing.T, dir string, isCreate bool) blob.Storage {
+	t.Helper()
+	ctx := context.Background()
+	f, err := endpoint.NewFs(ctx, endpoint.Endpoint{ID: "rc", Name: "rc", Kind: endpoint.KindLocal, Path: dir}, "")
+	if err != nil {
+		t.Fatalf("NewFs: %v", err)
+	}
+	st, err := newShardedStorage(ctx, f, Options{EndpointID: "rc"}, isCreate)
+	if err != nil {
+		t.Fatalf("newShardedStorage: %v", err)
+	}
+	return st
+}
+
+// shardedOpeners 列出所有写 sharded 布局的实现：New(local) → kopia filesystem；rclone 适配器。
+var shardedOpeners = map[string]func(t *testing.T, dir string, isCreate bool) blob.Storage{
+	"NativeLocal":   openLocal,
+	"RcloneSharded": openRcloneSharded,
+}
+
 func TestSharded_LayoutMatchesKopiaFilesystem(t *testing.T) {
+	for name, open := range shardedOpeners {
+		t.Run(name, func(t *testing.T) { testLayoutMatchesKopiaFilesystem(t, open) })
+	}
+}
+
+func testLayoutMatchesKopiaFilesystem(t *testing.T, open func(*testing.T, string, bool) blob.Storage) {
 	ctx := context.Background()
 	ids := []blob.ID{idP1, idShort, "xn0_0123456789abcdef0123456789abcdef-s0123456789abcdef-c1"}
 
@@ -72,7 +99,7 @@ func TestSharded_LayoutMatchesKopiaFilesystem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kopia filesystem.New: %v", err)
 	}
-	ost := openLocal(t, odir, true)
+	ost := open(t, odir, true)
 	for _, id := range ids {
 		putBlob(t, kst, id, "data-"+string(id))
 		putBlob(t, ost, id, "data-"+string(id))
@@ -108,6 +135,12 @@ func TestSharded_LayoutMatchesKopiaFilesystem(t *testing.T) {
 
 // 官方 kopia 新建仓库默认 {1,3} 分片并写入 .shards；我们打开它时必须遵从 .shards，而不是套用 {3,3}。
 func TestSharded_HonorsExistingShardsFile(t *testing.T) {
+	for name, open := range shardedOpeners {
+		t.Run(name, func(t *testing.T) { testHonorsExistingShardsFile(t, open) })
+	}
+}
+
+func testHonorsExistingShardsFile(t *testing.T, open func(*testing.T, string, bool) blob.Storage) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	kst, err := filesystem.New(ctx, &filesystem.Options{Path: dir}, true) // nil 分片 + isCreate → {1,3}
@@ -116,7 +149,7 @@ func TestSharded_HonorsExistingShardsFile(t *testing.T) {
 	}
 	putBlob(t, kst, idP1, "from-kopia")
 
-	ost := openLocal(t, dir, false)
+	ost := open(t, dir, false)
 	got, err := getBlob(t, ost, idP1, 0, -1)
 	if err != nil || string(got) != "from-kopia" {
 		t.Fatalf("our read = %q, %v", got, err)
@@ -166,9 +199,15 @@ func (r *failingReader) Seek(int64, int) (int64, error) { return 0, errors.New("
 func (r *failingReader) Close() error                   { return nil }
 
 func TestSharded_AtomicPut(t *testing.T) {
+	for name, open := range shardedOpeners {
+		t.Run(name, func(t *testing.T) { testAtomicPut(t, open) })
+	}
+}
+
+func testAtomicPut(t *testing.T, open func(*testing.T, string, bool) blob.Storage) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	st := openLocal(t, dir, true)
+	st := open(t, dir, true)
 
 	if err := st.PutBlob(ctx, idP1, failingBytes{n: 1 << 20}, blob.PutOptions{}); err == nil {
 		t.Fatalf("PutBlob with failing data succeeded")

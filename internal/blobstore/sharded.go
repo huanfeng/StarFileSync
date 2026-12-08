@@ -16,8 +16,8 @@ import (
 	"github.com/rclone/rclone/fs/operations"
 )
 
-// shardedStorage 与 kopia filesystem/webdav 后端结构相同：嵌入 sharded.Storage，
-// 目录分片和 .shards 参数文件由 kopia 自己的 sharded 包处理，因此布局字节级一致。
+// shardedStorage 是 webdav/smb 端点的 rclone 适配器，与 kopia filesystem/webdav 后端结构相同：
+// 嵌入 sharded.Storage，目录分片和 .shards 参数文件由 kopia 自己的 sharded 包处理，因此布局字节级一致。
 type shardedStorage struct {
 	sharded.Storage
 	base
@@ -54,6 +54,7 @@ func (r *rcloneImpl) GetMetadataFromPath(ctx context.Context, _, filePath string
 }
 
 // PutBlobInPath 先写临时文件再改名，保证失败时不会留下可见的半截 blob。
+// 已知限制（主控已搁置）：rclone smb 后端不 fsync，断电后可能出现已改名但数据未落盘的 blob。
 // 临时文件名不以 sharded.CompleteBlobSuffix 结尾，kopia 列举时会忽略它。
 func (r *rcloneImpl) PutBlobInPath(ctx context.Context, _, filePath string, data blob.Bytes, opts blob.PutOptions) error {
 	if err := checkPutOptions(opts); err != nil {

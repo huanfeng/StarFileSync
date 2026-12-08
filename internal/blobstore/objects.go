@@ -12,7 +12,7 @@ import (
 	"github.com/rclone/rclone/fs/object"
 )
 
-// base 实现两种布局共有的 blob.Storage 方法。
+// base 实现 rclone 适配器中与布局无关的 blob.Storage 方法。
 type base struct {
 	f    fs.Fs
 	opts Options

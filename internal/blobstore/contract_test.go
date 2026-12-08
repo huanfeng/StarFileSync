@@ -8,15 +8,11 @@ import (
 	"io"
 	"net/http/httptest"
 	"path/filepath"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/kopia/kopia/repo/blob"
 	kopiawebdav "github.com/kopia/kopia/repo/blob/webdav"
-	_ "github.com/rclone/rclone/backend/memory" // 仅测试：平铺布局的合约测试（裁定 R3）
-	"github.com/rclone/rclone/fs"
 	"golang.org/x/net/webdav"
 
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
@@ -80,7 +76,11 @@ func listIDs(t *testing.T, st blob.Storage, prefix blob.ID) map[blob.ID]int64 {
 	return got
 }
 
-func runContract(t *testing.T, st blob.Storage) {
+// runContract 跑 kopia 层面的存储合约（与 kopia 自己的 blobtesting 要求一致）。
+// strict=true 时额外检查 rclone 适配器自身承诺的行为（kopia 原生后端并不全部满足）：
+// 越界必须是 ErrInvalidRange、缺失 blob 的零长度读返回 ErrBlobNotFound、拒绝不支持的 PutOptions、
+// GetCapacity 返回 ErrNotAVolume、ExtendBlobRetention 返回 nil。
+func runContract(t *testing.T, st blob.Storage, strict bool) {
 	ctx := context.Background()
 
 	t.Run("EmptyList", func(t *testing.T) {
@@ -104,7 +104,8 @@ func runContract(t *testing.T, st blob.Storage) {
 			t.Fatalf("zero-length get = %q, %v", got, err)
 		}
 		for _, r := range [][2]int64{{8, 5}, {10, 1}, {100, 1}, {-1, 2}} {
-			if _, err := getBlob(t, st, idP1, r[0], r[1]); !errors.Is(err, blob.ErrInvalidRange) {
+			_, err := getBlob(t, st, idP1, r[0], r[1])
+			if err == nil || (strict && !errors.Is(err, blob.ErrInvalidRange)) {
 				t.Fatalf("get(offset=%d,length=%d) err = %v, want ErrInvalidRange", r[0], r[1], err)
 			}
 		}
@@ -119,7 +120,7 @@ func runContract(t *testing.T, st blob.Storage) {
 		if _, err := getBlob(t, st, missing, 0, -1); !errors.Is(err, blob.ErrBlobNotFound) {
 			t.Fatalf("Get missing err = %v", err)
 		}
-		if _, err := getBlob(t, st, missing, 0, 0); !errors.Is(err, blob.ErrBlobNotFound) {
+		if _, err := getBlob(t, st, missing, 0, 0); strict && !errors.Is(err, blob.ErrBlobNotFound) {
 			t.Fatalf("Get missing (len 0) err = %v", err)
 		}
 		if _, err := st.GetMetadata(ctx, missing); !errors.Is(err, blob.ErrBlobNotFound) {
@@ -185,6 +186,9 @@ func runContract(t *testing.T, st blob.Storage) {
 	})
 
 	t.Run("UnsupportedOptions", func(t *testing.T) {
+		if !strict {
+			t.Skip("native kopia backend decides its own PutOptions support")
+		}
 		err := st.PutBlob(ctx, idShort, sliceBytes("z"), blob.PutOptions{DoNotRecreate: true})
 		if !errors.Is(err, blob.ErrUnsupportedPutBlobOption) {
 			t.Fatalf("DoNotRecreate err = %v", err)
@@ -199,11 +203,13 @@ func runContract(t *testing.T, st blob.Storage) {
 		if st.IsReadOnly() {
 			t.Fatalf("IsReadOnly = true")
 		}
-		if _, err := st.GetCapacity(ctx); !errors.Is(err, blob.ErrNotAVolume) {
-			t.Fatalf("GetCapacity err = %v", err)
-		}
-		if err := st.ExtendBlobRetention(ctx, idP1, blob.ExtendOptions{}); err != nil {
-			t.Fatalf("ExtendBlobRetention err = %v", err)
+		if strict {
+			if _, err := st.GetCapacity(ctx); !errors.Is(err, blob.ErrNotAVolume) {
+				t.Fatalf("GetCapacity err = %v", err)
+			}
+			if err := st.ExtendBlobRetention(ctx, idP1, blob.ExtendOptions{}); err != nil {
+				t.Fatalf("ExtendBlobRetention err = %v", err)
+			}
 		}
 		ci := st.ConnectionInfo()
 		if ci.Type != StorageType {
@@ -238,17 +244,21 @@ func useResolver(t *testing.T, eps ...endpoint.Endpoint) {
 	t.Cleanup(func() { setResolver(prev) })
 }
 
-func TestContract_LocalSharded(t *testing.T) {
+func TestContract_LocalNative(t *testing.T) {
 	useResolver(t, endpoint.Endpoint{ID: "ep-local", Name: "local", Kind: endpoint.KindLocal, Path: t.TempDir()})
 	st, err := New(context.Background(), &Options{EndpointID: "ep-local", SubPath: "repo"}, true)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	defer st.Close(context.Background())
-	if _, ok := st.(*shardedStorage); !ok {
-		t.Fatalf("local endpoint storage = %T, want *shardedStorage", st)
+	ns, ok := st.(*nativeStorage)
+	if !ok {
+		t.Fatalf("local endpoint storage = %T, want *nativeStorage", st)
 	}
-	runContract(t, st)
+	if typ := ns.Storage.ConnectionInfo().Type; typ != "filesystem" {
+		t.Fatalf("local endpoint inner storage type = %q, want kopia filesystem", typ)
+	}
+	runContract(t, st, false)
 }
 
 func TestContract_WebDAVSharded(t *testing.T) {
@@ -267,7 +277,7 @@ func TestContract_WebDAVSharded(t *testing.T) {
 	if _, ok := st.(*shardedStorage); !ok {
 		t.Fatalf("webdav endpoint storage = %T, want *shardedStorage", st)
 	}
-	runContract(t, st)
+	runContract(t, st, true)
 
 	// 服务器上的布局与 kopia webdav/filesystem 后端相同。
 	tree := treeOf(t, filepath.Join(davRoot, "base", "repo"))
@@ -288,42 +298,8 @@ func TestContract_WebDAVSharded(t *testing.T) {
 	}
 }
 
-func TestContract_MemoryFlat(t *testing.T) {
-	ctx := context.Background()
-	f, err := fs.NewFs(ctx, ":memory:bucket/prefix/repo")
-	if err != nil {
-		t.Fatalf("memory fs: %v", err)
-	}
-	st := newFlatStorage(f, Options{EndpointID: "ep-mem", SubPath: "repo"})
-	runContract(t, st)
-
-	// 平铺布局：对象键就是 <root>/<blobID>，与 kopia s3 后端 prefix=<SubPath>/ 时一致。
-	root, err := fs.NewFs(ctx, ":memory:bucket")
-	if err != nil {
-		t.Fatalf("memory root fs: %v", err)
-	}
-	var keys []string
-	entries, err := root.List(ctx, "prefix/repo")
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	for _, e := range entries {
-		keys = append(keys, e.Remote())
-	}
-	sort.Strings(keys)
-	want := []string{"prefix/repo/" + string(idShort), "prefix/repo/" + string(idP1), "prefix/repo/" + string(idP2)}
-	if strings.Join(keys, ",") != strings.Join(want, ",") {
-		t.Fatalf("flat keys = %v, want %v", keys, want)
-	}
-}
-
-func TestIsFlatKind(t *testing.T) {
-	cases := map[endpoint.Kind]bool{
-		endpoint.KindS3: true, endpoint.KindLocal: false, endpoint.KindSMB: false, endpoint.KindWebDAV: false,
-	}
-	for k, want := range cases {
-		if got := isFlatKind(k); got != want {
-			t.Errorf("isFlatKind(%s) = %v, want %v", k, got, want)
-		}
-	}
+// rclone sharded 适配器在本地 rclone fs 上跑严格合约（smb 走同一代码路径）。
+func TestContract_RcloneShardedLocal(t *testing.T) {
+	st := openRcloneSharded(t, t.TempDir(), true)
+	runContract(t, st, true)
 }
