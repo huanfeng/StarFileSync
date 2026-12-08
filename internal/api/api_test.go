@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/snapshot/policy"
+
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
 	"github.com/huanfeng/wind-filesync/internal/config"
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
@@ -44,6 +47,7 @@ type testEnv struct {
 	srv    *httptest.Server
 	client *http.Client
 	st     *store.Store
+	m      *repomgr.Manager
 	clock  *time.Time
 }
 
@@ -62,7 +66,7 @@ func newEnv(t *testing.T) *testEnv {
 	s := New(Deps{Store: st, Repos: m, Runner: r, NodeName: cfg.NodeName})
 	srv := httptest.NewServer(s.Handler())
 	jar, _ := cookiejar.New(nil)
-	e := &testEnv{t: t, srv: srv, client: &http.Client{Jar: jar}, st: st}
+	e := &testEnv{t: t, srv: srv, client: &http.Client{Jar: jar}, st: st, m: m}
 	t.Cleanup(func() {
 		srv.Close()
 		cancel()
@@ -233,6 +237,54 @@ func TestAPI_RepoCreateConflict(t *testing.T) {
 	}
 	e.call("POST", "/api/repos", map[string]any{"name": "x", "endpointId": "nope", "password": "pw", "mode": "create"}, 400, nil)
 	e.call("POST", "/api/repos", map[string]any{"name": "x", "endpointId": ep, "password": "pw", "mode": "weird"}, 400, nil)
+}
+
+// 全局保留策略不是永久保留的仓库（如 kopia CLI 建的）在列表里带 retentionWarning。
+func TestAPI_RepoRetentionWarning(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	r1, code := e.repo(ep, "w", "pw")
+	if code != 201 {
+		t.Fatalf("create = %d", code)
+	}
+	type repoItem struct {
+		ID               string `json:"id"`
+		RetentionWarning bool   `json:"retentionWarning"`
+	}
+	warnings := func() map[string]bool {
+		var list []repoItem
+		e.call("GET", "/api/repos", nil, 200, &list)
+		out := map[string]bool{}
+		for _, x := range list {
+			out[x.ID] = x.RetentionWarning
+		}
+		return out
+	}
+	if w := warnings(); w[r1.ID] {
+		t.Fatalf("wfs-created repo must not warn: %v", w)
+	}
+
+	ctx := context.Background()
+	rep, err := e.m.Open(ctx, r1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "test"}, func(ctx context.Context, w repo.RepositoryWriter) error {
+		return policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, policy.DefaultPolicy)
+	})
+	rep.Close(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r2 repoItem
+	e.call("POST", "/api/repos", map[string]any{"name": "cli", "endpointId": ep, "subPath": "w", "password": "pw", "mode": "connect"}, 201, &r2)
+	if !r2.RetentionWarning {
+		t.Errorf("connect response: retentionWarning = false, want true")
+	}
+	if w := warnings(); !w[r2.ID] {
+		t.Errorf("list: retentionWarning for connected repo = false, want true: %v", w)
+	}
 }
 
 type testStatus struct {

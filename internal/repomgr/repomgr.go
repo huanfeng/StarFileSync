@@ -68,8 +68,8 @@ func New(cfg config.Config, st *store.Store) *Manager {
 // 备份默认永久保留（裁定 R8）：KeepLatest 设为 math.MaxInt32，其余 Keep* 显式设为 0。
 // 显式值会覆盖 kopia 内置的默认保留规则（latest 10 / daily 7 …），因此即使用户直接用官方
 // kopia CLI 执行 snapshot create（会自动 expire），也不会删除任何快照。
-// 运行器每次运行后都会应用保留策略（裁定 R9），但在此全局策略下只会清理过期的未完成快照；
-// 只有用户为任务显式配置保留策略（写入源目录级策略）时才会删除完整快照。
+// wfs 不依赖此全局策略保护自己的快照：每次备份前都把任务保留设置写成源目录级策略
+// （未设置时为显式永久保留，见 backup.taskRetention），因此连接 kopia CLI 建的仓库也安全。
 func DefaultGlobalPolicy() *policy.Policy {
 	return &policy.Policy{
 		RetentionPolicy: policy.RetentionPolicy{
@@ -302,6 +302,30 @@ func (m *Manager) writeRepoDefaults(ctx context.Context, cfgFile, password strin
 			}
 			return nil
 		})
+}
+
+// GlobalRetentionIsForever 报告仓库全局策略（叠加 kopia 内置默认保留后）是否永久保留。
+//
+// wfs 创建的仓库总是 true；kopia CLI 创建、或用户用 CLI 改过全局策略的仓库可能是 false。
+// 为 false 时 wfs 任务仍按任务设置保留（每次运行前写入源目录级策略），但其他来源会按全局策略过期。
+func (m *Manager) GlobalRetentionIsForever(ctx context.Context, repoID string) (bool, error) {
+	rep, err := m.Open(ctx, repoID)
+	if err != nil {
+		return false, err
+	}
+	defer rep.Close(ctx) //nolint:errcheck
+
+	global := &policy.Policy{}
+	p, err := policy.GetDefinedPolicy(ctx, rep, policy.GlobalPolicySourceInfo)
+	switch {
+	case err == nil:
+		global = p
+	case !errors.Is(err, policy.ErrPolicyNotFound):
+		return false, fmt.Errorf("repomgr: load global policy: %w", err)
+	}
+	eff, _ := policy.MergePolicies([]*policy.Policy{global}, policy.GlobalPolicySourceInfo)
+	keepLatest := eff.RetentionPolicy.EffectiveKeepLatest()
+	return keepLatest != nil && int(*keepLatest) >= math.MaxInt32, nil
 }
 
 // dropLocalConfig 只删除本机配置文件与缓存（用于失败回滚），不触碰远端。

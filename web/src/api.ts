@@ -17,6 +17,8 @@ export interface Repo {
   subPath: string
   maintainer: boolean
   createdAt: string
+  /** 仓库全局保留策略不是永久保留（如 kopia CLI 创建的仓库） */
+  retentionWarning: boolean
 }
 export interface RepoInput {
   name: string
@@ -61,7 +63,7 @@ export interface TaskStatus {
   lastFinished: string | null
 }
 export interface Run {
-  id: string
+  id: number
   taskId: string
   repoId: string
   status: string
@@ -88,7 +90,8 @@ export interface DirEntry {
   dir: boolean
   size: number
   modTime: string
-  mode: string
+  /** Unix 权限位等（Go fs.FileMode 的数值） */
+  mode: number
 }
 export interface LsResult {
   entries: DirEntry[]

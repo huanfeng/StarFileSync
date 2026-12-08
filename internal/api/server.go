@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/huanfeng/wind-filesync/internal/browse"
@@ -31,6 +32,9 @@ type Server struct {
 	d    Deps
 	auth *authState
 	mux  *http.ServeMux
+
+	// globalForever 缓存各仓库全局保留策略是否永久保留（repoID → bool），见 retentionWarning。
+	globalForever sync.Map
 }
 
 // New 创建 Server。

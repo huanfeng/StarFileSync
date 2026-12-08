@@ -10,7 +10,7 @@ export function Runs() {
   const [runs, setRuns] = useState<Run[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [offset, setOffset] = useState(0)
-  const [open, setOpen] = useState<string | null>(null)
+  const [open, setOpen] = useState<number | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
   useEffect(() => {

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -23,10 +25,29 @@ type repoDTO struct {
 	SubPath    string    `json:"subPath"`
 	Maintainer bool      `json:"maintainer"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// RetentionWarning 为 true 表示仓库全局保留策略不是永久保留（wfs 任务仍按任务设置保留）。
+	RetentionWarning bool `json:"retentionWarning"`
 }
 
-func toRepoDTO(r store.Repo) repoDTO {
-	return repoDTO{ID: r.ID, Name: r.Name, EndpointID: r.EndpointID, SubPath: r.SubPath, Maintainer: r.Maintainer, CreatedAt: r.CreatedAt}
+func (s *Server) toRepoDTO(ctx context.Context, r store.Repo) repoDTO {
+	return repoDTO{ID: r.ID, Name: r.Name, EndpointID: r.EndpointID, SubPath: r.SubPath, Maintainer: r.Maintainer, CreatedAt: r.CreatedAt,
+		RetentionWarning: s.retentionWarning(ctx, r.ID)}
+}
+
+// retentionWarning 报告仓库全局保留策略是否不是永久保留。结果按仓库缓存（进程内），
+// 避免每次列出仓库都打开所有仓库；读取失败时不告警也不缓存，下次再试。
+// 用 kopia CLI 改了全局策略后，重启 wfs 或重新连接仓库即可刷新。
+func (s *Server) retentionWarning(ctx context.Context, repoID string) bool {
+	if v, ok := s.globalForever.Load(repoID); ok {
+		return !v.(bool)
+	}
+	forever, err := s.d.Repos.GlobalRetentionIsForever(ctx, repoID)
+	if err != nil {
+		slog.Warn("api: check global retention", "repo", repoID, "err", err)
+		return false
+	}
+	s.globalForever.Store(repoID, forever)
+	return !forever
 }
 
 type repoReq struct {
@@ -45,7 +66,7 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]repoDTO, 0, len(list))
 	for _, x := range list {
-		out = append(out, toRepoDTO(x))
+		out = append(out, s.toRepoDTO(r.Context(), x))
 	}
 	writeJSON(w, 200, out)
 }
@@ -94,7 +115,7 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.d.Runner.Reload()
-	writeJSON(w, http.StatusCreated, toRepoDTO(got))
+	writeJSON(w, http.StatusCreated, s.toRepoDTO(r.Context(), got))
 }
 
 // deleteRepo 只断开连接（本机记录与配置），绝不删除远端数据。
@@ -106,6 +127,7 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.globalForever.Delete(r.PathValue("id"))
 	s.d.Runner.Reload()
 	w.WriteHeader(http.StatusNoContent)
 }

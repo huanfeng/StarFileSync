@@ -105,7 +105,17 @@ export function Repos() {
           <tbody>
             {repos.map((r) => (
               <tr key={r.id} className="border-t border-gray-100">
-                <td className="p-2">{r.name}</td>
+                <td className="p-2">
+                  {r.name}
+                  {r.retentionWarning && (
+                    <span
+                      className="ml-2 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
+                      title="用 kopia CLI 创建或修改过全局策略的仓库可能如此；其他来源的快照会按全局策略过期"
+                    >
+                      该仓库全局保留策略不是永久保留；wfs 任务仍按任务设置保留
+                    </span>
+                  )}
+                </td>
                 <td className="p-2">{epName(r.endpointId)}</td>
                 <td className="p-2 font-mono">{r.subPath}</td>
                 <td className="p-2">

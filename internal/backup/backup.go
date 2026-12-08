@@ -106,7 +106,7 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 		FlushOnFailure: true, // 失败/取消时也刷出已上传内容，供下次复用
 		OnUpload:       pr.addUploaded,
 	}, func(wctx context.Context, w repo.RepositoryWriter) error {
-		res = snapshotSource(ctx, wctx, w, src, si, t.Excludes, pr)
+		res = snapshotSource(ctx, wctx, w, src, si, t, pr)
 		return res.Err
 	})
 	pr.emit(true)
@@ -122,7 +122,12 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 }
 
 // snapshotSource 在写会话 w 内上传 src 并保存快照。ctx 是调用方的（可取消），wctx 是会话的。
-func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src string, si snapshot.SourceInfo, excludes []string, pr *progressAdapter) Result {
+func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src string, si snapshot.SourceInfo, t store.Task, pr *progressAdapter) Result {
+	// 上传前写入源目录级保留策略：kopia 长时间上传中的检查点会自行 expire（upload.go checkpointRoot），
+	// 官方 CLI 的 snapshot create 也会；都必须看到任务的保留设置（未设置时为显式永久保留）。
+	if err := writeTaskRetention(wctx, w, si, t.Retention); err != nil {
+		return failed(fmt.Errorf("backup: %w", err))
+	}
 	entry, err := localfs.NewEntry(src)
 	if err != nil {
 		return failed(fmt.Errorf("backup: open source: %w", err))
@@ -131,7 +136,7 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 	if err != nil {
 		return failed(fmt.Errorf("backup: find previous snapshots: %w", err))
 	}
-	tree, err := policyTree(wctx, w, si, excludes)
+	tree, err := policyTree(wctx, w, si, t.Excludes)
 	if err != nil {
 		return failed(err)
 	}

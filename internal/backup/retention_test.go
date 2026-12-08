@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 
+	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/store"
 )
 
@@ -128,7 +128,7 @@ func TestRetention_TaskPolicySetThenCleared(t *testing.T) {
 		t.Fatalf("ApplyTaskRetention = %d, %v; want 2, nil", n, err)
 	}
 
-	// 关闭保留策略后，源目录级策略被清除，之后的快照全部保留。
+	// 关闭保留策略后，源目录级保留策略改写为显式永久保留，之后的快照全部保留。
 	tk.Retention = nil
 	runBackups(t, tk, 3, func(int) {
 		if res := Run(context.Background(), m, tk, testRepo, nil); res.Status != StatusSuccess {
@@ -141,8 +141,83 @@ func TestRetention_TaskPolicySetThenCleared(t *testing.T) {
 	if n := len(listSnapshots(t, m, tk.SourcePath)); n != 4 {
 		t.Errorf("snapshots = %d, want 4", n)
 	}
-	_, err = policy.GetDefinedPolicy(context.Background(), openRepo(t, m), SourceInfo(testNode, tk.SourcePath))
-	if !errors.Is(err, policy.ErrPolicyNotFound) {
-		t.Errorf("source policy after clearing: err = %v, want ErrPolicyNotFound", err)
+	assertSourceKeepsForever(t, m, tk.SourcePath)
+}
+
+// assertSourceKeepsForever 断言来源策略显式定义为永久保留。
+func assertSourceKeepsForever(t *testing.T, m *repomgr.Manager, sourcePath string) {
+	t.Helper()
+	p, err := policy.GetDefinedPolicy(context.Background(), openRepo(t, m), SourceInfo(testNode, sourcePath))
+	if err != nil {
+		t.Fatalf("source policy: %v", err)
 	}
+	if got := p.RetentionPolicy; !retentionEqual(got, keepForeverRetention()) {
+		t.Errorf("source retention = %s, want explicit keep-forever", fmtRetention(got))
+	}
+}
+
+// useKopiaDefaultGlobal 把仓库全局策略换成 kopia 自带默认策略（latest10/daily7…），
+// 模拟 kopia CLI 创建、再由 wfs 连接的仓库。
+func useKopiaDefaultGlobal(t *testing.T, m *repomgr.Manager) {
+	t.Helper()
+	ctx := context.Background()
+	err := repo.WriteSession(ctx, openRepo(t, m), repo.WriteSessionOptions{Purpose: "test"}, func(ctx context.Context, w repo.RepositoryWriter) error {
+		return policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, policy.DefaultPolicy)
+	})
+	if err != nil {
+		t.Fatalf("set kopia default global policy: %v", err)
+	}
+}
+
+// 全局策略是 kopia 默认（latest 10）时，未配置保留的任务仍须永久保留（C1）。
+func TestRetention_NilKeepsAllUnderKopiaDefaultGlobal(t *testing.T) {
+	m := newManager(t)
+	useKopiaDefaultGlobal(t, m)
+	tk := task(t.TempDir())
+	runBackups(t, tk, 12, func(int) {
+		if res := Run(context.Background(), m, tk, testRepo, nil); res.Status != StatusSuccess {
+			t.Fatalf("Run: %q %v", res.Status, res.Err)
+		}
+		if n, err := ApplyTaskRetention(context.Background(), m, tk, testRepo); err != nil || n != 0 {
+			t.Fatalf("ApplyTaskRetention = %d, %v; want 0, nil", n, err)
+		}
+	})
+	if n := len(listSnapshots(t, m, tk.SourcePath)); n != 12 {
+		t.Errorf("snapshots = %d, want 12", n)
+	}
+}
+
+// 保留策略须在上传前写入源目录级策略，让 kopia 检查点自带的 expire 与官方 CLI 都遵守它（C1）。
+func TestRun_WritesSourceRetentionBeforeUpload(t *testing.T) {
+	m := newManager(t)
+	useKopiaDefaultGlobal(t, m)
+	tk := task(t.TempDir())
+	writeFile(t, filepath.Join(tk.SourcePath, "a.txt"), "a")
+	if res := Run(context.Background(), m, tk, testRepo, nil); res.Status != StatusSuccess {
+		t.Fatalf("Run: %q %v", res.Status, res.Err)
+	}
+	assertSourceKeepsForever(t, m, tk.SourcePath)
+
+	tk.Retention = &store.Retention{KeepLatest: 3, KeepDaily: 2}
+	if res := Run(context.Background(), m, tk, testRepo, nil); res.Status != StatusSuccess {
+		t.Fatalf("Run: %q %v", res.Status, res.Err)
+	}
+	p, err := policy.GetDefinedPolicy(context.Background(), openRepo(t, m), SourceInfo(testNode, tk.SourcePath))
+	if err != nil {
+		t.Fatalf("source policy: %v", err)
+	}
+	if got := p.RetentionPolicy; got.KeepLatest.OrDefault(-1) != 3 || got.KeepDaily.OrDefault(-1) != 2 || got.KeepHourly.OrDefault(-1) != 0 {
+		t.Errorf("source retention = %s, want latest 3 daily 2 hourly 0", fmtRetention(got))
+	}
+}
+
+func fmtRetention(r policy.RetentionPolicy) string {
+	v := func(o *policy.OptionalInt) string {
+		if o == nil {
+			return "-"
+		}
+		return fmt.Sprint(int(*o))
+	}
+	return fmt.Sprintf("latest=%s hourly=%s daily=%s weekly=%s monthly=%s annual=%s",
+		v(r.KeepLatest), v(r.KeepHourly), v(r.KeepDaily), v(r.KeepWeekly), v(r.KeepMonthly), v(r.KeepAnnual))
 }

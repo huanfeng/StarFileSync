@@ -511,3 +511,59 @@ func optStr(v *policy.OptionalInt) string {
 	}
 	return strconv.Itoa(int(*v))
 }
+
+// setGlobal 用 fn 改写仓库 repoID 的全局策略（fn 返回 nil 表示删除全局策略）。
+func setGlobal(t *testing.T, m *Manager, repoID string, p *policy.Policy) {
+	t.Helper()
+	ctx := context.Background()
+	rep, err := m.Open(ctx, repoID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rep.Close(ctx)
+	err = repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "test"}, func(ctx context.Context, w repo.RepositoryWriter) error {
+		if p == nil {
+			return policy.RemovePolicy(ctx, w, policy.GlobalPolicySourceInfo)
+		}
+		return policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, p)
+	})
+	if err != nil {
+		t.Fatalf("write global policy: %v", err)
+	}
+}
+
+func TestGlobalRetentionIsForever(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "node-a")
+	if err := e.m.Create(ctx, testRepo("r1", "pw")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	check := func(m *Manager, id string, want bool) {
+		t.Helper()
+		got, err := m.GlobalRetentionIsForever(ctx, id)
+		if err != nil || got != want {
+			t.Fatalf("GlobalRetentionIsForever(%s) = %v, %v; want %v, nil", id, got, err, want)
+		}
+	}
+	check(e.m, "r1", true)
+
+	// kopia CLI 建的仓库：全局策略是 kopia 默认（latest 10 …）。另一节点连接后应能识别。
+	setGlobal(t, e.m, "r1", policy.DefaultPolicy)
+	e2 := &env{cfg: config.Config{DataDir: t.TempDir(), NodeName: "node-b"}, st: e.st, epRoot: e.epRoot}
+	e2.m = New(e2.cfg, e.st)
+	if err := e2.m.Connect(ctx, testRepo("r2", "pw")); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	check(e2.m, "r2", false)
+
+	// 没有全局策略：kopia 内置默认保留生效。
+	setGlobal(t, e.m, "r1", nil)
+	check(e.m, "r1", false)
+
+	// 全部 Keep* 显式为 0：kopia 视为保留全部。
+	zero := policy.OptionalInt(0)
+	setGlobal(t, e.m, "r1", &policy.Policy{RetentionPolicy: policy.RetentionPolicy{
+		KeepLatest: &zero, KeepHourly: &zero, KeepDaily: &zero, KeepWeekly: &zero, KeepMonthly: &zero, KeepAnnual: &zero,
+	}})
+	check(e.m, "r1", true)
+}

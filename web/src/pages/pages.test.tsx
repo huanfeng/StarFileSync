@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api'
 import { Browse } from './Browse'
 import { Overview } from './Overview'
+import { Repos } from './Repos'
 import { Runs } from './Runs'
 
 afterEach(() => {
@@ -54,7 +55,7 @@ describe('Runs', () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([task])
     vi.spyOn(api, 'listRuns').mockResolvedValue([
       {
-        id: 'x1',
+        id: 1,
         taskId: 't1',
         repoId: 'r1',
         status: 'partial',
@@ -80,13 +81,13 @@ describe('Runs', () => {
 describe('Browse', () => {
   it('total 为 2500 时分页，下一页请求 offset=200', async () => {
     vi.spyOn(api, 'listRepos').mockResolvedValue([
-      { id: 'r1', name: '仓库1', endpointId: 'e', subPath: '', maintainer: true, createdAt: '' },
+      { id: 'r1', name: '仓库1', endpointId: 'e', subPath: '', maintainer: true, createdAt: '', retentionWarning: false },
     ])
     vi.spyOn(api, 'listSnapshots').mockResolvedValue([
       { id: 's1', source: '/src', startTime: '2026-01-01T00:00:00Z', endTime: '', files: 2500, bytes: 5, partial: true },
     ])
     const ls = vi.spyOn(api, 'lsSnapshot').mockResolvedValue({
-      entries: [{ name: 'a.txt', dir: false, size: 1, modTime: '2026-01-01T00:00:00Z', mode: '0644' }],
+      entries: [{ name: 'a.txt', dir: false, size: 1, modTime: '2026-01-01T00:00:00Z', mode: 0o644 }],
       total: 2500,
     })
     render(<Browse />)
@@ -97,5 +98,19 @@ describe('Browse', () => {
     expect(ls).toHaveBeenLastCalledWith('r1', 's1', '', 0, 200)
     await userEvent.click(screen.getByRole('button', { name: '下一页' }))
     await waitFor(() => expect(ls).toHaveBeenLastCalledWith('r1', 's1', '', 200, 200))
+  })
+})
+
+describe('Repos', () => {
+  it('全局保留策略不是永久保留时显示警告', async () => {
+    vi.spyOn(api, 'listEndpoints').mockResolvedValue([])
+    vi.spyOn(api, 'listRepos').mockResolvedValue([
+      { id: 'r1', name: '仓库1', endpointId: 'e', subPath: '', maintainer: true, createdAt: '', retentionWarning: false },
+      { id: 'r2', name: '仓库2', endpointId: 'e', subPath: '', maintainer: false, createdAt: '', retentionWarning: true },
+    ])
+    render(<Repos />)
+    expect(await screen.findByText('仓库2')).toBeInTheDocument()
+    const warnings = screen.getAllByText('该仓库全局保留策略不是永久保留；wfs 任务仍按任务设置保留')
+    expect(warnings).toHaveLength(1)
   })
 })
