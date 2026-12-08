@@ -92,12 +92,13 @@ func (r *rcloneImpl) DeleteBlobInPath(ctx context.Context, _, filePath string) e
 	return removeObject(ctx, r.f, remotePath(filePath))
 }
 
-// ReadDir 把 rclone 的目录项转换为 os.FileInfo；目录不存在时返回空列表。
+// ReadDir 把 rclone 的目录项转换为 os.FileInfo。
+//
+// 目录不存在时返回错误（与 kopia filesystem/webdav 后端一致，sharded.ListBlobs 也不做容忍）：
+// 挂载失效或远端暂时 404 若被当成空目录，维护的 GC 会把列不到的 pack 当作未引用而删除。
+// sharded 只会列举父目录列出的子目录，正常情况下不会遇到不存在的目录。
 func (r *rcloneImpl) ReadDir(ctx context.Context, dir string) ([]os.FileInfo, error) {
 	entries, err := r.f.List(ctx, remotePath(dir))
-	if isNotFound(err) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: list: %w", dir, err)
 	}

@@ -236,3 +236,28 @@ func testAtomicPut(t *testing.T, open func(*testing.T, string, bool) blob.Storag
 		}
 	}
 }
+
+// 仓库目录消失（挂载失效、远端暂时 404）时列举必须报错，不能当作空仓库：
+// 维护的 GC 会把"列不到"的 pack 当作未引用而删除。kopia filesystem/webdav 后端都是报错。
+func TestSharded_ListMissingDirFails(t *testing.T) {
+	for name, open := range shardedOpeners {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := filepath.Join(t.TempDir(), "repo")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			st := open(t, dir, true)
+			if err := st.PutBlob(ctx, "p0123456789abcdef", sliceBytes("x"), blob.PutOptions{}); err != nil {
+				t.Fatalf("PutBlob: %v", err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			err := st.ListBlobs(ctx, "", func(blob.Metadata) error { return nil })
+			if err == nil {
+				t.Fatal("ListBlobs on missing repository directory succeeded, want error")
+			}
+		})
+	}
+}
