@@ -1,11 +1,13 @@
-// Package runner 负责备份任务的调度与执行：按计划或手动触发运行任务，记录每个目标的运行结果，
-// 每次运行后应用保留策略，并定期对本节点维护的仓库执行 kopia 维护。
+// Package runner 负责备份与镜像任务的调度与执行：按计划或手动触发运行任务，记录每个目标的运行结果，
+// 备份任务每次运行后应用保留策略，并定期对本节点维护的仓库执行 kopia 维护。
+// 每个目标运行结束后发布一个 Event（见 Subscribe），供通知等模块使用。
 //
 // 并发规则（设计 §7）：
 //   - 每个任务一个 worker goroutine，同一任务绝不并发执行；
 //   - 运行中再次触发只会排队一次后续运行（容量为 1 的 trigger 通道实现合并）；
 //   - 一个任务的多个目标按顺序执行，某个目标失败不影响后续目标；
-//   - 每个仓库一把互斥锁，由备份与维护共享，维护绝不与写同一仓库的备份同时进行。
+//   - 每个仓库一把互斥锁，由备份与维护共享，维护绝不与写同一仓库的备份同时进行；
+//   - 每个镜像目标（端点 + 子路径）一把互斥锁，键为 "endpoint:<id>:<subPath>"，不同任务不会同时写同一目标。
 package runner
 
 import (
@@ -17,6 +19,8 @@ import (
 	"time"
 
 	"github.com/huanfeng/wind-filesync/internal/backup"
+	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/wind-filesync/internal/mirror"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
@@ -30,20 +34,50 @@ const (
 	maintenanceFirstDelay = time.Minute
 	// maxSleep 是调度循环两次醒来之间的最长间隔，用来容忍系统休眠、时钟跳变等情况。
 	maxSleep = time.Minute
+	// eventBuffer 是事件队列容量；满时丢弃最旧的事件。
+	eventBuffer = 256
 )
 
-// execFunc 执行一次单目标备份，签名同 backup.Run（去掉 Manager）。
-type execFunc func(ctx context.Context, t store.Task, repoID string, onProgress func(backup.Progress)) backup.Result
+// 运行记录的目标类型（store.Run.TargetKind / Event.TargetKind）。
+const (
+	TargetRepo     = "repo"
+	TargetEndpoint = "endpoint"
+)
+
+// execFunc 执行一次单目标备份，签名同 backup.RunWith（去掉 Manager）。
+type execFunc func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, onProgress func(backup.Progress)) backup.Result
+
+// mirrorExecFunc 执行一次单目标镜像。skipGuard 为 true 时跳过删除防护。
+type mirrorExecFunc func(ctx context.Context, t store.Task, target store.MirrorTarget, skipGuard bool, onProgress func(mirror.Progress)) mirror.Result
+
+// Event 是一个目标运行结束的事件。
+type Event struct {
+	Task       store.Task
+	TargetKind string // TargetRepo | TargetEndpoint
+	TargetID   string // 仓库 ID 或端点 ID
+	TargetName string // 仓库名；镜像目标为 "<端点名>/<子路径>"
+	Run        store.Run
+	// PrevStatus 是该任务在这个目标上的上一次运行状态（没有则为空），用于判断是否恢复。
+	// 内存中按 端点+子路径 区分镜像目标；进程启动后的第一次只能从运行记录按 端点 ID 查找。
+	PrevStatus string
+}
 
 // TaskStatus 是任务的运行时状态，供 API 和托盘使用。
 type TaskStatus struct {
-	TaskID       string
-	Running      bool
-	Pending      bool // 运行中又被触发，结束后会再运行一次
-	NextRun      *time.Time
-	Progress     *backup.Progress // 仅运行中非 nil
-	LastStatus   string           // 最近一次运行的汇总状态；没有运行过为空
-	LastFinished *time.Time
+	TaskID   string
+	Running  bool
+	Pending  bool // 运行中又被触发，结束后会再运行一次
+	NextRun  *time.Time
+	Progress *backup.Progress // 仅备份运行中非 nil
+	// MirrorProgress 仅镜像运行中非 nil。
+	MirrorProgress *mirror.Progress
+	LastStatus     string // 最近一次运行的汇总状态；没有运行过为空
+	LastFinished   *time.Time
+	// Blocked 表示最近一次运行中有目标被防护拦下（blocked），等待用户确认（Confirm）。
+	Blocked        bool
+	BlockedMessage string // 拦截原因；多个目标被拦时用 "; " 连接
+	// WatchDegraded 表示文件监听已退化为定期扫描（见 SetWatchDegraded）。
+	WatchDegraded bool
 }
 
 // Runner 调度并执行备份任务。
@@ -52,9 +86,13 @@ type Runner struct {
 	now func() time.Time
 
 	// 以下函数默认绑定到 Manager，测试中可替换。
-	exec     execFunc
-	retain   func(ctx context.Context, t store.Task, repoID string) (int, error)
-	maintain func(ctx context.Context, repoID string) error
+	exec       execFunc
+	mirrorExec mirrorExecFunc
+	retain     func(ctx context.Context, t store.Task, repoID string) (int, error)
+	maintain   func(ctx context.Context, repoID string) error
+
+	// events 是事件队列（容量 eventBuffer），由 Start 启动的单个 goroutine 分发给订阅者。
+	events chan Event
 
 	reload chan struct{} // 容量 1：唤醒调度循环
 	wg     sync.WaitGroup
@@ -67,6 +105,7 @@ type Runner struct {
 	repoLocks    map[string]*sync.Mutex
 	maintNext    map[string]time.Time
 	maintRunning map[string]bool
+	subscribers  []func(Event)
 }
 
 // taskState 是单个任务的运行时状态，除 trigger 外的字段都由 Runner.mu 保护。
@@ -79,10 +118,18 @@ type taskState struct {
 	spec    schedule.Spec
 	next    *time.Time
 
-	running      bool
-	progress     *backup.Progress
-	lastStatus   string
-	lastFinished *time.Time
+	running        bool
+	progress       *backup.Progress
+	mirrorProgress *mirror.Progress
+	lastStatus     string
+	lastFinished   *time.Time
+
+	skipGuard     bool // Confirm 设置的一次性标记，下一次 runTask 开始时消费
+	blocked       bool
+	blockedMsg    string
+	watchDegraded bool
+	// prev 是各目标（键同目标锁）的上一次运行状态。
+	prev map[string]string
 }
 
 // New 创建 Runner。now 为 nil 时使用 time.Now；now 只用于调度计算。
@@ -93,8 +140,11 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 	return &Runner{
 		st:  st,
 		now: now,
-		exec: func(ctx context.Context, t store.Task, repoID string, p func(backup.Progress)) backup.Result {
-			return backup.Run(ctx, m, t, repoID, p)
+		exec: func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, p func(backup.Progress)) backup.Result {
+			return backup.RunWith(ctx, m, t, repoID, opt, p)
+		},
+		mirrorExec: func(ctx context.Context, t store.Task, mt store.MirrorTarget, skip bool, p func(mirror.Progress)) mirror.Result {
+			return runMirror(ctx, m, now, t, mt, skip, p)
 		},
 		retain: func(ctx context.Context, t store.Task, repoID string) (int, error) {
 			return backup.ApplyTaskRetention(ctx, m, t, repoID)
@@ -103,6 +153,7 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 			return backup.Maintain(ctx, m, repoID)
 		},
 		reload:       make(chan struct{}, 1),
+		events:       make(chan Event, eventBuffer),
 		tasks:        map[string]*taskState{},
 		repoLocks:    map[string]*sync.Mutex{},
 		maintNext:    map[string]time.Time{},
@@ -124,8 +175,113 @@ func (r *Runner) Start(ctx context.Context) {
 	r.mu.Unlock()
 
 	r.refresh(ctx)
-	r.wg.Add(1)
+	r.wg.Add(2)
 	go r.loop(ctx)
+	go r.dispatch(ctx)
+}
+
+// runMirror 是 mirrorExec 的默认实现：解析源与目标端点后执行镜像。
+// 本机源用一个临时的本地端点表示（ID 为 "local-src-<任务ID>"）。
+func runMirror(ctx context.Context, m *repomgr.Manager, now func() time.Time, t store.Task, mt store.MirrorTarget,
+	skip bool, p func(mirror.Progress)) mirror.Result {
+	fail := func(err error) mirror.Result {
+		if ctx.Err() != nil {
+			return mirror.Result{Status: mirror.StatusCanceled, Message: "已取消", Err: err}
+		}
+		return mirror.Result{Status: mirror.StatusFailed, Message: err.Error(), Err: err}
+	}
+	src := endpoint.Endpoint{ID: "local-src-" + t.ID, Name: t.SourcePath, Kind: endpoint.KindLocal, Path: t.SourcePath}
+	srcSub := ""
+	if t.SourceEndpointID != "" {
+		ep, err := m.Endpoint(ctx, t.SourceEndpointID)
+		if err != nil {
+			return fail(err)
+		}
+		src, srcSub = ep, t.SourcePath
+	}
+	dst, err := m.Endpoint(ctx, mt.EndpointID)
+	if err != nil {
+		return fail(err)
+	}
+	o := t.Mirror.WithDefaults()
+	return mirror.RunEndpoints(ctx, src, srcSub, dst, mt.SubPath, mirror.Options{
+		Excludes:       t.Excludes,
+		DeleteMinFiles: o.DeleteMinFiles,
+		DeleteRatio:    o.DeleteRatio,
+		TrashDays:      o.TrashDays,
+		SkipGuard:      skip,
+		Now:            now,
+	}, p)
+}
+
+// Subscribe 注册事件回调。回调在 Runner 的事件分发 goroutine 中串行执行，不阻塞任务运行；
+// 回调较慢时事件在队列中积压，队列满（eventBuffer）时丢弃最旧的事件。
+// 注意 Wait 会等待正在执行的回调返回。
+func (r *Runner) Subscribe(fn func(Event)) {
+	r.mu.Lock()
+	r.subscribers = append(r.subscribers, fn)
+	r.mu.Unlock()
+}
+
+// publish 把事件放入队列，永不阻塞：队列满时丢弃最旧的事件。
+func (r *Runner) publish(ev Event) {
+	for {
+		select {
+		case r.events <- ev:
+			return
+		default:
+		}
+		select {
+		case old := <-r.events:
+			slog.Warn("runner: event queue full, dropped oldest event",
+				"task", old.Task.ID, "target", old.TargetID, "status", old.Run.Status)
+		default:
+		}
+	}
+}
+
+// dispatch 把队列中的事件依次交给所有订阅者，直到 ctx 取消（剩余事件丢弃）。
+func (r *Runner) dispatch(ctx context.Context) {
+	defer r.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-r.events:
+			r.mu.Lock()
+			subs := r.subscribers
+			r.mu.Unlock()
+			for _, fn := range subs {
+				deliver(fn, ev)
+			}
+		}
+	}
+}
+
+// deliver 调用一个订阅者；订阅者 panic 只记日志，不影响其他订阅者和分发 goroutine。
+func deliver(fn func(Event), ev Event) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("runner: event subscriber panicked", "task", ev.Task.ID, "panic", p)
+		}
+	}()
+	fn(ev)
+}
+
+// Confirm 设置一次性的"跳过防护"标记并触发运行。标记在下一次运行开始时被消费，
+// 只对那一次运行的所有目标有效。
+func (r *Runner) Confirm(taskID string) {
+	r.mu.Lock()
+	r.stateLocked(taskID).skipGuard = true
+	r.mu.Unlock()
+	r.Trigger(taskID)
+}
+
+// SetWatchDegraded 设置任务的监听退化标记（由文件监听模块调用）。
+func (r *Runner) SetWatchDegraded(taskID string, degraded bool) {
+	r.mu.Lock()
+	r.stateLocked(taskID).watchDegraded = degraded
+	r.mu.Unlock()
 }
 
 // Wait 阻塞直到 Start 启动的所有 goroutine 退出（需先取消 Start 的 ctx）。
@@ -165,6 +321,10 @@ func (r *Runner) Status() []TaskStatus {
 			Running:    ts.running,
 			Pending:    len(ts.trigger) > 0,
 			LastStatus: ts.lastStatus,
+
+			Blocked:        ts.blocked,
+			BlockedMessage: ts.blockedMsg,
+			WatchDegraded:  ts.watchDegraded,
 		}
 		if ts.next != nil {
 			n := *ts.next
@@ -173,6 +333,10 @@ func (r *Runner) Status() []TaskStatus {
 		if ts.progress != nil {
 			p := *ts.progress
 			s.Progress = &p
+		}
+		if ts.mirrorProgress != nil {
+			p := *ts.mirrorProgress
+			s.MirrorProgress = &p
 		}
 		if ts.lastFinished != nil {
 			f := *ts.lastFinished
@@ -251,7 +415,7 @@ func (r *Runner) refresh(ctx context.Context) {
 	}
 }
 
-// loadLastRunLocked 用最近一条运行记录初始化任务的 LastStatus/LastFinished。
+// loadLastRunLocked 用最近一条运行记录初始化任务的 LastStatus/LastFinished/Blocked。
 func (r *Runner) loadLastRunLocked(ctx context.Context, id string, ts *taskState) {
 	runs, err := r.st.ListRuns(ctx, id, 1, 0)
 	if err != nil {
@@ -263,6 +427,9 @@ func (r *Runner) loadLastRunLocked(ctx context.Context, id string, ts *taskState
 	}
 	ts.lastStatus = runs[0].Status
 	ts.lastFinished = runs[0].FinishedAt
+	if runs[0].Status == backup.StatusBlocked {
+		ts.blocked, ts.blockedMsg = true, runs[0].Message
+	}
 }
 
 // initialNextRun 计算任务加载或调度变更时的下次运行时间。
@@ -353,8 +520,38 @@ func (r *Runner) worker(ctx context.Context, id string, ts *taskState) {
 	}
 }
 
-// runTask 按顺序对任务的每个目标执行一次备份。任务配置在每次运行时从 store 重新读取。
+// target 是一次运行中的单个目标。
+type target struct {
+	kind    string // TargetRepo | TargetEndpoint
+	id      string // 仓库 ID 或端点 ID（写入 Run.RepoID）
+	lockKey string // 目标锁的键，同时用作 taskState.prev 的键
+	mirror  store.MirrorTarget
+}
+
+// targetsOf 按任务模式列出目标。
+func targetsOf(t store.Task) []target {
+	var out []target
+	if t.Mode == store.ModeMirror {
+		for _, mt := range t.MirrorTargets {
+			out = append(out, target{kind: TargetEndpoint, id: mt.EndpointID,
+				lockKey: "endpoint:" + mt.EndpointID + ":" + mt.SubPath, mirror: mt})
+		}
+		return out
+	}
+	for _, id := range t.TargetRepoIDs {
+		out = append(out, target{kind: TargetRepo, id: id, lockKey: id})
+	}
+	return out
+}
+
+// runTask 按顺序对任务的每个目标执行一次备份或镜像。任务配置在每次运行时从 store 重新读取。
+// Confirm 设置的跳过防护标记在这里消费，作用于本次运行的所有目标。
 func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
+	r.mu.Lock()
+	skipGuard := ts.skipGuard
+	ts.skipGuard = false
+	r.mu.Unlock()
+
 	t, err := r.st.GetTask(ctx, id)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
@@ -362,46 +559,77 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 		}
 		return
 	}
-	if len(t.TargetRepoIDs) == 0 {
+	targets := targetsOf(t)
+	if len(targets) == 0 {
 		return
 	}
 
 	r.mu.Lock()
-	ts.running, ts.progress = true, nil
+	ts.running, ts.progress, ts.mirrorProgress = true, nil, nil
 	r.mu.Unlock()
 
-	var statuses []string
-	for _, repoID := range t.TargetRepoIDs {
+	var statuses, blockedMsgs []string
+	for _, tg := range targets {
 		if ctx.Err() != nil {
 			break // 正在关闭：剩余目标不再开始
 		}
-		statuses = append(statuses, r.runTarget(ctx, t, repoID, ts))
+		run := r.runTarget(ctx, t, tg, skipGuard, ts)
+		statuses = append(statuses, run.Status)
+		if run.Status == backup.StatusBlocked {
+			blockedMsgs = append(blockedMsgs, run.Message)
+		}
 	}
 
 	fin := r.now()
 	r.mu.Lock()
-	ts.running, ts.progress = false, nil
+	ts.running, ts.progress, ts.mirrorProgress = false, nil, nil
 	if len(statuses) > 0 {
 		ts.lastStatus, ts.lastFinished = aggregate(statuses), &fin
+		ts.blocked, ts.blockedMsg = len(blockedMsgs) > 0, strings.Join(blockedMsgs, "; ")
 	}
 	r.mu.Unlock()
 }
 
-// runTarget 对单个目标执行备份并记录一条 Run，返回运行状态。
-func (r *Runner) runTarget(ctx context.Context, t store.Task, repoID string, ts *taskState) string {
-	lock := r.repoLock(repoID)
+// runTarget 在持有目标锁的情况下对单个目标执行一次运行，记录一条 Run 并发布事件，返回该 Run。
+func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGuard bool, ts *taskState) store.Run {
+	lock := r.repoLock(tg.lockKey)
 	lock.Lock()
 	defer lock.Unlock()
 
 	// 记录写入不随关闭而取消，保证运行记录完整。
 	recCtx := context.WithoutCancel(ctx)
-	runID, err := r.st.StartRun(recCtx, t.ID, repoID)
+	prev := r.prevStatus(recCtx, t.ID, tg, ts)
+	run := store.Run{TaskID: t.ID, RepoID: tg.id, TargetKind: tg.kind, StartedAt: time.Now()}
+	runID, err := r.st.StartRunTarget(recCtx, t.ID, tg.kind, tg.id)
 	if err != nil {
-		slog.Error("runner: start run record", "task", t.ID, "repo", repoID, "err", err)
-		return backup.StatusFailed
+		slog.Error("runner: start run record", "task", t.ID, "target", tg.lockKey, "err", err)
+		return store.Run{Status: backup.StatusFailed, Message: err.Error()}
+	}
+	run.ID = runID
+
+	if tg.kind == TargetEndpoint {
+		r.execMirror(ctx, t, tg, skipGuard, ts, &run)
+	} else {
+		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
 	}
 
-	res := r.exec(ctx, t, repoID, func(p backup.Progress) {
+	fin := time.Now()
+	run.FinishedAt = &fin
+	if err := r.st.FinishRun(recCtx, run); err != nil {
+		slog.Error("runner: finish run record", "task", t.ID, "target", tg.lockKey, "err", err)
+	}
+
+	r.mu.Lock()
+	ts.prev[tg.lockKey] = run.Status
+	r.mu.Unlock()
+	r.publish(Event{Task: t, TargetKind: tg.kind, TargetID: tg.id, TargetName: r.targetName(recCtx, tg),
+		Run: run, PrevStatus: prev})
+	return run
+}
+
+// execBackup 执行备份并（无论结果如何）应用保留策略，把结果填入 run。
+func (r *Runner) execBackup(ctx context.Context, t store.Task, tg target, skipGuard bool, ts *taskState, run *store.Run) {
+	res := r.exec(ctx, t, tg.id, backup.RunOptions{SkipGuard: skipGuard}, func(p backup.Progress) {
 		r.mu.Lock()
 		ts.progress = &p
 		r.mu.Unlock()
@@ -409,52 +637,134 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, repoID string, ts 
 	if res.Status == "" {
 		res.Status = backup.StatusFailed
 	}
-	var msgs []string
-	if res.Err != nil {
-		msgs = append(msgs, res.Err.Error())
-	}
+	msgs := messages(res.Message, res.Err)
 
 	// 无论结果如何都应用保留策略（裁定 R9）：Retention 为 nil 时只清理过期的未完成快照。
 	if ctx.Err() == nil {
-		if _, err := r.retain(ctx, t, repoID); err != nil {
-			slog.Warn("runner: apply retention", "task", t.ID, "repo", repoID, "err", err)
+		if _, err := r.retain(ctx, t, tg.id); err != nil {
+			slog.Warn("runner: apply retention", "task", t.ID, "repo", tg.id, "err", err)
 			msgs = append(msgs, "retention: "+err.Error())
 		}
 	}
 
-	if err := r.st.FinishRun(recCtx, store.Run{
-		ID:          runID,
-		Status:      res.Status,
-		Files:       res.Files,
-		Bytes:       res.Bytes,
-		ErrorCount:  res.ErrorCount,
-		Message:     strings.Join(msgs, "; "),
-		FailedPaths: res.FailedPaths,
-		SnapshotID:  res.SnapshotID,
-	}); err != nil {
-		slog.Error("runner: finish run record", "task", t.ID, "repo", repoID, "err", err)
-	}
-	return res.Status
+	run.Status, run.Files, run.Bytes, run.ErrorCount = res.Status, res.Files, res.Bytes, res.ErrorCount
+	run.Message, run.FailedPaths, run.SnapshotID = strings.Join(msgs, "; "), res.FailedPaths, res.SnapshotID
 }
 
-// aggregate 把各目标的状态汇总为任务状态：全部相同取该状态；有取消则为 canceled；否则 partial。
-func aggregate(statuses []string) string {
-	same := true
-	for _, s := range statuses {
-		if s == backup.StatusCanceled {
-			return backup.StatusCanceled
+// execMirror 执行镜像，把结果填入 run（Files 为传输的文件数）。
+func (r *Runner) execMirror(ctx context.Context, t store.Task, tg target, skipGuard bool, ts *taskState, run *store.Run) {
+	res := r.mirrorExec(ctx, t, tg.mirror, skipGuard, func(p mirror.Progress) {
+		r.mu.Lock()
+		ts.mirrorProgress = &p
+		r.mu.Unlock()
+	})
+	if res.Status == "" {
+		res.Status = mirror.StatusFailed
+	}
+	run.Status, run.Files, run.Bytes = res.Status, res.Transferred, res.Bytes
+	if res.Err != nil {
+		run.ErrorCount = 1
+	}
+	run.Message = strings.Join(messages(res.Message, res.Err), "; ")
+}
+
+// messages 返回面向用户的说明与错误文本；错误文本已包含在说明中时不重复。
+func messages(msg string, err error) []string {
+	var out []string
+	if msg != "" {
+		out = append(out, msg)
+	}
+	if err != nil && !strings.Contains(msg, err.Error()) {
+		out = append(out, err.Error())
+	}
+	return out
+}
+
+// prevStatus 返回任务在目标上的上一次运行状态：优先用内存记录，否则从运行记录查找
+// （运行记录只保存端点 ID，因此按 类型 + ID 匹配）。
+func (r *Runner) prevStatus(ctx context.Context, taskID string, tg target, ts *taskState) string {
+	r.mu.Lock()
+	if ts.prev == nil {
+		ts.prev = map[string]string{}
+	}
+	s, ok := ts.prev[tg.lockKey]
+	r.mu.Unlock()
+	if ok {
+		return s
+	}
+	runs, err := r.st.ListRuns(ctx, taskID, 200, 0)
+	if err != nil {
+		slog.Warn("runner: load previous run", "task", taskID, "err", err)
+		return ""
+	}
+	for _, run := range runs {
+		if run.TargetKind == tg.kind && run.RepoID == tg.id && run.Status != "running" {
+			return run.Status
 		}
+	}
+	return ""
+}
+
+// targetName 返回目标的展示名：仓库名，或 "<端点名>/<子路径>"；查不到时用 ID。
+func (r *Runner) targetName(ctx context.Context, tg target) string {
+	if tg.kind == TargetEndpoint {
+		name := tg.id
+		if ep, err := r.st.GetEndpoint(ctx, tg.id); err == nil {
+			name = ep.Name
+		}
+		if tg.mirror.SubPath == "" {
+			return name
+		}
+		return name + "/" + tg.mirror.SubPath
+	}
+	if rp, err := r.st.GetRepo(ctx, tg.id); err == nil {
+		return rp.Name
+	}
+	return tg.id
+}
+
+// statusRank 是汇总时的严重程度：failed > blocked > partial > canceled > success。
+var statusRank = map[string]int{
+	backup.StatusSuccess:  0,
+	backup.StatusCanceled: 1,
+	backup.StatusPartial:  2,
+	backup.StatusBlocked:  3,
+	backup.StatusFailed:   4,
+}
+
+// aggregate 把各目标的状态汇总为任务状态：
+//   - 全部相同取该状态；
+//   - 否则取最严重者（failed > blocked > partial > canceled > success），
+//     但有目标成功（success/partial）时 failed 按 partial 计——沿用 M1"部分目标失败为 partial"的规则。
+//
+// 因此 success+failed → partial，success+blocked → blocked，failed+blocked → failed，
+// success+canceled → canceled（关闭时中断的运行）。blocked 需要用户确认，排在 partial 之前。
+func aggregate(statuses []string) string {
+	same, anyOK := true, false
+	for _, s := range statuses {
 		if s != statuses[0] {
 			same = false
+		}
+		if s == backup.StatusSuccess || s == backup.StatusPartial {
+			anyOK = true
 		}
 	}
 	if same {
 		return statuses[0]
 	}
-	return backup.StatusPartial
+	worst := ""
+	for _, s := range statuses {
+		if s == backup.StatusFailed && anyOK {
+			s = backup.StatusPartial
+		}
+		if worst == "" || statusRank[s] > statusRank[worst] {
+			worst = s
+		}
+	}
+	return worst
 }
 
-// repoLock 返回仓库的互斥锁（备份与维护共享）。
+// repoLock 返回目标的互斥锁：仓库 ID（备份与维护共享）或镜像目标 "endpoint:<id>:<subPath>"。
 func (r *Runner) repoLock(repoID string) *sync.Mutex {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/huanfeng/wind-filesync/internal/backup"
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/wind-filesync/internal/mirror"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
 )
@@ -78,7 +79,7 @@ func newTestRunner(t *testing.T, st *store.Store, now func() time.Time, exec exe
 	return r, ctx
 }
 
-func success(context.Context, store.Task, string, func(backup.Progress)) backup.Result {
+func success(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
 	return backup.Result{Status: backup.StatusSuccess}
 }
 
@@ -128,7 +129,7 @@ func TestRunner_CoalesceWhileRunning(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{}, 10)
 	release := make(chan struct{})
-	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, tk store.Task, repoID string, p func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, tk store.Task, repoID string, _ backup.RunOptions, p func(backup.Progress)) backup.Result {
 		calls.Add(1)
 		started <- struct{}{}
 		<-release
@@ -160,7 +161,7 @@ func TestRunner_NoConcurrentSameTask(t *testing.T) {
 	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1", "r2"}, Enabled: true})
 
 	var active, maxActive, calls atomic.Int32
-	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
 		n := active.Add(1)
 		for {
 			m := maxActive.Load()
@@ -201,7 +202,7 @@ func TestRunner_TargetsIndependent(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	var retained []string
-	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, repoID string, _ func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, repoID string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
 		mu.Lock()
 		order = append(order, repoID)
 		mu.Unlock()
@@ -263,7 +264,7 @@ func TestRunner_DisabledTaskNotScheduled(t *testing.T) {
 	start := clk.Now()
 	var mu sync.Mutex
 	calls := map[string]int{}
-	r, rctx := newTestRunner(t, st, clk.Now, func(_ context.Context, tk store.Task, _ string, _ func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, clk.Now, func(_ context.Context, tk store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
 		mu.Lock()
 		calls[tk.ID]++
 		mu.Unlock()
@@ -345,7 +346,7 @@ func TestRunner_ProgressInStatus(t *testing.T) {
 	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
 	reported := make(chan struct{})
 	release := make(chan struct{})
-	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, _ string, p func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, _ string, _ backup.RunOptions, p func(backup.Progress)) backup.Result {
 		p(backup.Progress{HashedFiles: 7, CurrentPath: "a/b"})
 		close(reported)
 		<-release
@@ -372,7 +373,7 @@ func TestRunner_CancelStopsRunningBackup(t *testing.T) {
 	var calls atomic.Int32
 	var retained atomic.Int32
 	r := New(st, nil, time.Now)
-	r.exec = func(ctx context.Context, _ store.Task, _ string, _ func(backup.Progress)) backup.Result {
+	r.exec = func(ctx context.Context, _ store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
 		calls.Add(1)
 		close(started)
 		<-ctx.Done()
@@ -407,7 +408,7 @@ func TestRunner_MaintenanceWaitsForBackup(t *testing.T) {
 	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
 	started := make(chan struct{})
 	release := make(chan struct{})
-	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
 		close(started)
 		<-release
 		return backup.Result{Status: backup.StatusSuccess}
@@ -510,7 +511,7 @@ func TestRunner_IntervalBasedOnLastRun(t *testing.T) {
 	}
 	var mu sync.Mutex
 	calls := map[string]int{}
-	r, rctx := newTestRunner(t, st, clk.Now, func(_ context.Context, tk store.Task, _ string, _ func(backup.Progress)) backup.Result {
+	r, rctx := newTestRunner(t, st, clk.Now, func(_ context.Context, tk store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
 		mu.Lock()
 		calls[tk.ID]++
 		mu.Unlock()
@@ -527,4 +528,407 @@ func TestRunner_IntervalBasedOnLastRun(t *testing.T) {
 	if calls["overdue"] != 1 || calls["recent"] != 0 {
 		t.Errorf("calls = %v, want overdue=1 recent=0", calls)
 	}
+}
+
+// ---- M2：镜像目标、一次性确认、运行事件 ----
+
+func putEndpoint(t *testing.T, st *store.Store, id, name string) {
+	t.Helper()
+	if err := st.PutEndpoint(context.Background(), endpoint.Endpoint{ID: id, Name: name, Kind: endpoint.KindLocal, Path: t.TempDir()}); err != nil {
+		t.Fatalf("PutEndpoint: %v", err)
+	}
+}
+
+// collect 订阅事件并返回读取函数。
+func collect(r *Runner) func() []Event {
+	var mu sync.Mutex
+	var evs []Event
+	r.Subscribe(func(e Event) {
+		mu.Lock()
+		evs = append(evs, e)
+		mu.Unlock()
+	})
+	return func() []Event {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]Event(nil), evs...)
+	}
+}
+
+func TestRunner_MirrorTargetsIndependent(t *testing.T) {
+	st := openStore(t)
+	putEndpoint(t, st, "e1", "盘一")
+	putEndpoint(t, st, "e2", "盘二")
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true, MirrorTargets: []store.MirrorTarget{
+		{EndpointID: "e1", SubPath: "a"}, {EndpointID: "e2", SubPath: "b"}, {EndpointID: "e1", SubPath: "c"},
+	}})
+
+	var mu sync.Mutex
+	var order []string
+	var backupCalls, retained atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		backupCalls.Add(1)
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.retain = func(context.Context, store.Task, string) (int, error) { retained.Add(1); return 0, nil }
+	r.mirrorExec = func(_ context.Context, _ store.Task, mt store.MirrorTarget, _ bool, p func(mirror.Progress)) mirror.Result {
+		mu.Lock()
+		order = append(order, mt.EndpointID+"/"+mt.SubPath)
+		mu.Unlock()
+		p(mirror.Progress{TransferredFiles: 1})
+		if mt.EndpointID == "e2" {
+			return mirror.Result{Status: mirror.StatusFailed, Message: "目标不可写", Err: errors.New("denied")}
+		}
+		return mirror.Result{Status: mirror.StatusSuccess, Transferred: 4, Bytes: 40}
+	}
+	events := collect(r)
+	r.Start(rctx)
+	r.Trigger("m1")
+	waitFor(t, "3 finished runs", func() bool { return finishedRuns(t, st, "m1") == 3 })
+	waitFor(t, "3 events", func() bool { return len(events()) == 3 })
+
+	runs := runsOf(t, st, "m1")
+	byStatus := map[string]int{}
+	for _, run := range runs {
+		if run.TargetKind != "endpoint" {
+			t.Errorf("run %d TargetKind = %q, want endpoint", run.ID, run.TargetKind)
+		}
+		byStatus[run.Status]++
+		if run.RepoID == "e2" {
+			if run.Status != "failed" || run.ErrorCount != 1 || run.Message == "" {
+				t.Errorf("e2 run = %+v, want failed with message and ErrorCount 1", run)
+			}
+		} else if run.Files != 4 || run.Bytes != 40 || run.ErrorCount != 0 {
+			t.Errorf("run %s = %+v, want Files 4 Bytes 40", run.RepoID, run)
+		}
+	}
+	if byStatus["success"] != 2 || byStatus["failed"] != 1 {
+		t.Errorf("statuses = %v, want 2 success 1 failed", byStatus)
+	}
+	mu.Lock()
+	if len(order) != 3 || order[0] != "e1/a" || order[1] != "e2/b" || order[2] != "e1/c" {
+		t.Errorf("mirror order = %v", order)
+	}
+	mu.Unlock()
+	if backupCalls.Load() != 0 || retained.Load() != 0 {
+		t.Errorf("backup calls = %d, retention calls = %d; want 0, 0 for mirror task", backupCalls.Load(), retained.Load())
+	}
+	names := map[string]bool{}
+	for _, e := range events() {
+		names[e.TargetName] = true
+		if e.TargetKind != "endpoint" || e.Task.ID != "m1" || e.Run.ID == 0 {
+			t.Errorf("event = %+v", e)
+		}
+	}
+	for _, n := range []string{"盘一/a", "盘二/b", "盘一/c"} {
+		if !names[n] {
+			t.Errorf("missing event for target %q; got %v", n, names)
+		}
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "m1"); return !s.Running })
+	if s, _ := statusOf(r, "m1"); s.LastStatus != backup.StatusPartial {
+		t.Errorf("LastStatus = %q, want partial", s.LastStatus)
+	}
+}
+
+// 不同任务镜像到同一 端点+子路径 时互斥；同一端点的不同子路径可以并行。
+func TestRunner_MirrorTargetLock(t *testing.T) {
+	st := openStore(t)
+	same := []store.MirrorTarget{{EndpointID: "e1", SubPath: "x"}}
+	putTask(t, st, store.Task{ID: "a", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	putTask(t, st, store.Task{ID: "b", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	putTask(t, st, store.Task{ID: "c", Mode: store.ModeMirror, Enabled: true, MirrorTargets: []store.MirrorTarget{{EndpointID: "e1", SubPath: "y"}}})
+
+	started := make(chan string, 3)
+	release := make(chan struct{})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(_ context.Context, tk store.Task, _ store.MirrorTarget, _ bool, _ func(mirror.Progress)) mirror.Result {
+		started <- tk.ID
+		<-release
+		return mirror.Result{Status: mirror.StatusSuccess}
+	}
+	r.Start(rctx)
+	r.Trigger("a")
+	if id := <-started; id != "a" {
+		t.Fatalf("first started = %s", id)
+	}
+	r.Trigger("b")
+	r.Trigger("c")
+	select {
+	case id := <-started:
+		if id != "c" {
+			t.Fatalf("started %s while a holds e1:x", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("c (different subPath) did not run in parallel")
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("%s started while a holds the same target", id)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	waitFor(t, "b finished", func() bool { return finishedRuns(t, st, "b") == 1 })
+}
+
+func TestRunner_ConfirmBypassesOnce(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	var mu sync.Mutex
+	var skips []bool
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, _ string, opt backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		mu.Lock()
+		skips = append(skips, opt.SkipGuard)
+		n := len(skips)
+		mu.Unlock()
+		if n == 1 {
+			return backup.Result{Status: backup.StatusBlocked, Message: "文件数骤降"}
+		}
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+
+	r.Trigger("t1")
+	waitFor(t, "run 1", func() bool { return finishedRuns(t, st, "t1") == 1 })
+	if runs := runsOf(t, st, "t1"); runs[0].Status != backup.StatusBlocked {
+		t.Fatalf("run 1 status = %q, want blocked", runs[0].Status)
+	}
+	r.Confirm("t1")
+	waitFor(t, "run 2", func() bool { return finishedRuns(t, st, "t1") == 2 })
+	r.Trigger("t1")
+	waitFor(t, "run 3", func() bool { return finishedRuns(t, st, "t1") == 3 })
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(skips) != 3 || skips[0] || !skips[1] || skips[2] {
+		t.Errorf("SkipGuard per run = %v, want [false true false]", skips)
+	}
+}
+
+func TestRunner_ConfirmAppliesToMirrorTargets(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true, MirrorTargets: []store.MirrorTarget{
+		{EndpointID: "e1"}, {EndpointID: "e2"},
+	}})
+	var mu sync.Mutex
+	var skips []bool
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(_ context.Context, _ store.Task, _ store.MirrorTarget, skip bool, _ func(mirror.Progress)) mirror.Result {
+		mu.Lock()
+		skips = append(skips, skip)
+		mu.Unlock()
+		return mirror.Result{Status: mirror.StatusSuccess}
+	}
+	r.Start(rctx)
+	r.Confirm("m1")
+	waitFor(t, "confirmed run", func() bool { return finishedRuns(t, st, "m1") == 2 })
+	r.Trigger("m1")
+	waitFor(t, "next run", func() bool { return finishedRuns(t, st, "m1") == 4 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(skips) != 4 || !skips[0] || !skips[1] || skips[2] || skips[3] {
+		t.Errorf("SkipGuard per target = %v, want [true true false false]", skips)
+	}
+}
+
+func TestRunner_EventPublished(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	putEndpoint(t, st, "ep", "ep")
+	if err := st.PutRepo(ctx, store.Repo{ID: "r1", Name: "主仓库", EndpointID: "ep"}); err != nil {
+		t.Fatalf("PutRepo: %v", err)
+	}
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	putTask(t, st, store.Task{ID: "t2", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	// t2 在 r1 上有历史记录：上次为 failed。
+	runID, err := st.StartRun(ctx, "t2", "r1")
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	if err := st.FinishRun(ctx, store.Run{ID: runID, Status: "failed"}); err != nil {
+		t.Fatalf("FinishRun: %v", err)
+	}
+
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, tk store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		if tk.ID == "t1" && calls.Add(1) == 1 {
+			return backup.Result{Status: backup.StatusFailed, Err: errors.New("boom")}
+		}
+		return backup.Result{Status: backup.StatusSuccess, Files: 2}
+	})
+	events := collect(r)
+	r.Start(rctx)
+
+	r.Trigger("t1")
+	waitFor(t, "event 1", func() bool { return len(events()) == 1 })
+	r.Trigger("t1")
+	waitFor(t, "event 2", func() bool { return len(events()) == 2 })
+	r.Trigger("t2")
+	waitFor(t, "event 3", func() bool { return len(events()) == 3 })
+
+	evs := events()
+	want := []struct{ task, status, prev string }{
+		{"t1", "failed", ""},
+		{"t1", "success", "failed"},
+		{"t2", "success", "failed"}, // 来自历史记录
+	}
+	for i, w := range want {
+		e := evs[i]
+		if e.Task.ID != w.task || e.Run.Status != w.status || e.PrevStatus != w.prev {
+			t.Errorf("event %d = task %s status %s prev %q; want %+v", i, e.Task.ID, e.Run.Status, e.PrevStatus, w)
+		}
+		if e.TargetKind != "repo" || e.TargetID != "r1" || e.TargetName != "主仓库" {
+			t.Errorf("event %d target = %s/%s/%s", i, e.TargetKind, e.TargetID, e.TargetName)
+		}
+		if e.Run.ID == 0 || e.Run.FinishedAt == nil || e.Run.TaskID != w.task {
+			t.Errorf("event %d run = %+v", i, e.Run)
+		}
+	}
+	if evs[0].Run.Message == "" {
+		t.Error("failed event has empty message")
+	}
+}
+
+func TestRunner_SlowSubscriberDoesNotBlock(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	starts := make(chan time.Time, 10)
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		starts <- time.Now()
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	inSub := make(chan struct{}, 10)
+	r.Subscribe(func(Event) {
+		inSub <- struct{}{}
+		time.Sleep(2 * time.Second)
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	<-starts
+	<-inSub // 订阅者正在 sleep
+	trig := time.Now()
+	r.Trigger("t1")
+	select {
+	case s := <-starts:
+		if d := s.Sub(trig); d > 100*time.Millisecond {
+			t.Errorf("next run started after %v, want < 100ms", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("next run blocked by slow subscriber")
+	}
+}
+
+// 事件队列满时丢弃最旧的事件，发布永不阻塞。
+func TestRunner_PublishDropsOldest(t *testing.T) {
+	r := New(openStore(t), nil, nil)
+	done := make(chan struct{})
+	go func() {
+		for i := range eventBuffer + 44 {
+			r.publish(Event{TargetID: string(rune('a' + i%26)), Run: store.Run{ID: int64(i)}})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("publish blocked with no consumer")
+	}
+	if n := len(r.events); n != eventBuffer {
+		t.Fatalf("queued = %d, want %d", n, eventBuffer)
+	}
+	if first := <-r.events; first.Run.ID != 44 {
+		t.Errorf("oldest kept event = %d, want 44", first.Run.ID)
+	}
+}
+
+func TestRunner_BlockedStatus(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		if calls.Add(1) == 1 {
+			return backup.Result{Status: backup.StatusBlocked, Message: "文件数从 5000 骤降到 3，已暂停"}
+		}
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "blocked run", func() bool { return finishedRuns(t, st, "t1") == 1 })
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	s, _ := statusOf(r, "t1")
+	if !s.Blocked || s.BlockedMessage != "文件数从 5000 骤降到 3，已暂停" || s.LastStatus != backup.StatusBlocked {
+		t.Errorf("status = %+v, want Blocked with reason", s)
+	}
+	if runs := runsOf(t, st, "t1"); runs[0].Message != "文件数从 5000 骤降到 3，已暂停" {
+		t.Errorf("run message = %q", runs[0].Message)
+	}
+
+	// 重启后从历史记录恢复 blocked 状态。
+	r2, rctx2 := newTestRunner(t, st, time.Now, success)
+	r2.Start(rctx2)
+	if s, _ := statusOf(r2, "t1"); !s.Blocked || s.BlockedMessage == "" {
+		t.Errorf("status after restart = %+v, want Blocked", s)
+	}
+
+	r.Confirm("t1")
+	waitFor(t, "confirmed run", func() bool { return finishedRuns(t, st, "t1") == 2 })
+	waitFor(t, "unblocked", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && !s.Blocked })
+	if s, _ := statusOf(r, "t1"); s.BlockedMessage != "" || s.LastStatus != backup.StatusSuccess {
+		t.Errorf("status after confirm = %+v", s)
+	}
+}
+
+func TestRunner_WatchDegradedInStatus(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+	r.SetWatchDegraded("t1", true)
+	if s, _ := statusOf(r, "t1"); !s.WatchDegraded {
+		t.Errorf("WatchDegraded = false, want true")
+	}
+	r.SetWatchDegraded("t1", false)
+	if s, _ := statusOf(r, "t1"); s.WatchDegraded {
+		t.Errorf("WatchDegraded = true after clearing")
+	}
+}
+
+func TestAggregate(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{[]string{"success", "success"}, "success"},
+		{[]string{"failed"}, "failed"},
+		{[]string{"blocked", "blocked"}, "blocked"},
+		{[]string{"success", "failed"}, "partial"},
+		{[]string{"success", "blocked"}, "blocked"},
+		{[]string{"failed", "blocked"}, "failed"},
+		{[]string{"partial", "blocked"}, "blocked"},
+		{[]string{"success", "canceled"}, "canceled"},
+		{[]string{"blocked", "canceled"}, "blocked"},
+		{[]string{"failed", "canceled"}, "failed"},
+		{[]string{"partial", "canceled"}, "partial"},
+		{[]string{"success", "failed", "blocked"}, "blocked"},
+		{[]string{"success", "failed", "canceled"}, "partial"},
+	}
+	for _, c := range cases {
+		if got := aggregate(c.in); got != c.want {
+			t.Errorf("aggregate(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// 订阅者 panic 不影响后续事件的分发。
+func TestRunner_SubscriberPanicIsolated(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Subscribe(func(Event) { panic("boom") })
+	events := collect(r)
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "event 1", func() bool { return len(events()) == 1 })
+	r.Trigger("t1")
+	waitFor(t, "event 2", func() bool { return len(events()) == 2 })
 }
