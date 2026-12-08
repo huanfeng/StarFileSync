@@ -1,4 +1,4 @@
-// Package backup 把一个本地源目录备份到一个 kopia 仓库（单目标、单次运行）。
+// Package backup 把一个源目录（本机路径或远端端点下的子路径）备份到一个 kopia 仓库（单目标、单次运行）。
 //
 // 流程参照 kopia CLI 的 snapshot create：取上一次快照作为增量基准，用仓库里的策略树
 // （叠加任务的排除规则）上传，最后保存快照清单。源目录只读，绝不写入。
@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,12 +19,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/localfs"
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 	"github.com/kopia/kopia/snapshot/upload"
 
+	"github.com/huanfeng/wind-filesync/internal/endpoint"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/store"
 )
@@ -34,6 +37,15 @@ const (
 	StatusPartial  = "partial"
 	StatusFailed   = "failed"
 	StatusCanceled = "canceled"
+	// StatusBlocked 表示文件数骤降防护拦下了本次快照，等待用户确认（见 RunOptions.SkipGuard）。
+	StatusBlocked = "blocked"
+)
+
+const (
+	// shrinkGuardMinPrev 是触发骤降防护所需的上一次完整快照最少文件数。
+	shrinkGuardMinPrev = 1000
+	// shrinkGuardPercent：本次文件数低于上次的这个百分比时拦截。
+	shrinkGuardPercent = 10
 )
 
 const (
@@ -74,7 +86,8 @@ var errCanceled = errors.New("backup canceled")
 
 // Result 是一次单目标备份的结果。
 type Result struct {
-	Status      string // "success" | "partial" | "failed" | "canceled"
+	Status      string // "success" | "partial" | "failed" | "canceled" | "blocked"
+	Message     string // blocked 时为拦截原因（简体中文，面向用户）
 	SnapshotID  string
 	Files       int64
 	Bytes       int64
@@ -91,20 +104,52 @@ type Progress struct {
 	CurrentPath   string
 }
 
-// SourceInfo 返回任务源目录在 kopia 中的快照来源标识。
+// RunOptions 是单次运行的选项。
+type RunOptions struct {
+	// SkipGuard 为 true 时本次运行跳过文件数骤降防护（用户确认后的那一次运行）。
+	SkipGuard bool
+}
+
+// SourceInfo 返回任务源目录在 kopia 中的快照来源标识。sourcePath 应为 SourceKey 的结果。
 func SourceInfo(nodeName, sourcePath string) snapshot.SourceInfo {
 	return snapshot.SourceInfo{Host: nodeName, UserName: kopiaUsername, Path: sourcePath}
 }
 
-// Run 把任务 t 的源目录备份到仓库 repoID，返回结果（错误放在 Result.Err 中）。
+// SourceKey 返回任务源在 kopia SourceInfo.Path 中的标识。
+//
+// 本机源（ep 为 nil）为源目录的绝对路径。远端源为 "<端点ID>:/<子路径>"：用端点 ID 而不是端点名，
+// 因为端点可以改名，而快照来源必须保持稳定（否则改名后会失去增量基准与历史快照）。
+// 界面需要展示时再把 ID 换成端点名。
+func SourceKey(t store.Task, ep *endpoint.Endpoint) string {
+	if ep == nil {
+		abs, err := filepath.Abs(t.SourcePath)
+		if err != nil {
+			return filepath.Clean(t.SourcePath)
+		}
+		return abs
+	}
+	return ep.ID + ":" + path.Clean("/"+t.SourcePath)
+}
+
+// Run 等同于 RunWith(ctx, m, t, repoID, RunOptions{}, onProgress)。
+func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, onProgress func(Progress)) Result {
+	return RunWith(ctx, m, t, repoID, RunOptions{}, onProgress)
+}
+
+// RunWith 把任务 t 的源目录备份到仓库 repoID，返回结果（错误放在 Result.Err 中）。
+// t.SourceEndpointID 非空时源为该端点下的子路径 t.SourcePath（只读访问）。
 //
 // onProgress 可以为 nil；非 nil 时最多每 250ms 调用一次，结束前再调用一次。调用是串行的。
 //
 // ctx 取消时上传器会尽快停止，Status 为 canceled，不保存快照；已上传的内容仍会刷到仓库，
 // 下次运行时按内容去重复用。注意：取消依靠上传器自身的取消标志，正在进行中的单个存储操作
 // 不会被打断（写会话使用不可取消的 ctx，以保证已上传内容能写入索引）。
-func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, onProgress func(Progress)) Result {
-	src, err := checkSource(t.SourcePath)
+//
+// 文件数骤降防护：上一次完整快照的文件数 ≥ 1000 且本次 < 其 10% 时不保存快照，Status 为 blocked，
+// Message 写明原因，Err 为 nil；已上传的内容仍会刷到仓库，确认后的运行可去重复用。
+// opt.SkipGuard 跳过该防护。
+func RunWith(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, opt RunOptions, onProgress func(Progress)) Result {
+	root, key, err := openSource(ctx, m, t)
 	if err != nil {
 		return failed(err)
 	}
@@ -121,7 +166,7 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 	defer rep.Close(sessCtx) //nolint:errcheck
 
 	pr := newProgressAdapter(onProgress)
-	si := SourceInfo(rep.ClientOptions().Hostname, src)
+	si := SourceInfo(rep.ClientOptions().Hostname, key)
 
 	var res Result
 	err = repo.WriteSession(sessCtx, rep, repo.WriteSessionOptions{
@@ -129,7 +174,7 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 		FlushOnFailure: true, // 失败/取消时也刷出已上传内容，供下次复用
 		OnUpload:       pr.addUploaded,
 	}, func(wctx context.Context, w repo.RepositoryWriter) error {
-		res = snapshotSource(ctx, wctx, w, src, si, t, pr)
+		res = snapshotSource(ctx, wctx, w, root, si, t, opt, pr)
 		return res.Err
 	})
 	pr.emit(true)
@@ -144,16 +189,40 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 	return res
 }
 
-// snapshotSource 在写会话 w 内上传 src 并保存快照。ctx 是调用方的（可取消），wctx 是会话的。
-func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src string, si snapshot.SourceInfo, t store.Task, pr *progressAdapter) Result {
+// openSource 校验并打开任务的源根目录，返回它与 SourceKey。
+func openSource(ctx context.Context, m *repomgr.Manager, t store.Task) (fs.Directory, string, error) {
+	if t.SourceEndpointID == "" {
+		src, err := checkSource(t.SourcePath)
+		if err != nil {
+			return nil, "", err
+		}
+		entry, err := localfs.NewEntry(src)
+		if err != nil {
+			return nil, "", fmt.Errorf("backup: open source: %w", err)
+		}
+		dir, ok := entry.(fs.Directory)
+		if !ok {
+			return nil, "", fmt.Errorf("backup: source %q is not a directory", src)
+		}
+		return dir, src, nil
+	}
+	ep, err := m.Endpoint(ctx, t.SourceEndpointID)
+	if err != nil {
+		return nil, "", fmt.Errorf("backup: source endpoint: %w", err)
+	}
+	dir, err := openRemoteSource(ctx, ep, t.SourcePath)
+	if err != nil {
+		return nil, "", err
+	}
+	return dir, SourceKey(t, &ep), nil
+}
+
+// snapshotSource 在写会话 w 内上传 root 并保存快照。ctx 是调用方的（可取消），wctx 是会话的。
+func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, root fs.Directory, si snapshot.SourceInfo, t store.Task, opt RunOptions, pr *progressAdapter) Result {
 	// 上传前写入源目录级保留策略：kopia 长时间上传中的检查点会自行 expire（upload.go checkpointRoot），
 	// 官方 CLI 的 snapshot create 也会；都必须看到任务的保留设置（未设置时为显式永久保留）。
 	if err := writeTaskRetention(wctx, w, si, t.Retention); err != nil {
 		return failed(fmt.Errorf("backup: %w", err))
-	}
-	entry, err := localfs.NewEntry(src)
-	if err != nil {
-		return failed(fmt.Errorf("backup: open source: %w", err))
 	}
 	previous, err := snapshot.FindPreviousManifests(wctx, w, si, nil)
 	if err != nil {
@@ -171,7 +240,7 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 	defer stop()
 
 	stopFlusher := startPeriodicFlush(wctx, w, pr.flushCh)
-	man, err := u.Upload(wctx, entry, tree, si, previous...)
+	man, err := u.Upload(wctx, root, tree, si, previous...)
 	stopFlusher()
 	if err != nil {
 		if u.IsCanceled() {
@@ -181,6 +250,13 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 	}
 	if man.IncompleteReason != "" {
 		return canceled(ctx, fmt.Errorf("snapshot incomplete: %s", man.IncompleteReason))
+	}
+
+	if !opt.SkipGuard {
+		if msg := shrinkGuard(previous, man); msg != "" {
+			files, bytes := manifestTotals(man)
+			return Result{Status: StatusBlocked, Message: msg, Files: files, Bytes: bytes}
+		}
 	}
 
 	id, err := snapshot.SaveSnapshot(wctx, w, man)
@@ -193,14 +269,7 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 		SnapshotID: string(id),
 		ErrorCount: int64(man.Stats.ErrorCount) + int64(man.Stats.IgnoredErrorCount),
 	}
-	// 文件数/字节数取根目录汇总：manifest.Stats 在增量运行时不计入命中缓存的文件（裁定 R10）。
-	if man.RootEntry != nil && man.RootEntry.DirSummary != nil {
-		res.Files = man.RootEntry.DirSummary.TotalFileCount
-		res.Bytes = man.RootEntry.DirSummary.TotalFileSize
-	} else {
-		res.Files = int64(man.Stats.TotalFileCount)
-		res.Bytes = man.Stats.TotalFileSize
-	}
+	res.Files, res.Bytes = manifestTotals(man)
 	if res.ErrorCount > 0 {
 		res.Status = StatusPartial
 		res.FailedPaths = pr.failedPaths()
@@ -211,6 +280,34 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 		}
 	}
 	return res
+}
+
+// manifestTotals 返回快照的文件数与字节数。取根目录汇总：manifest.Stats 在增量运行时不计入
+// 命中缓存的文件（裁定 R10）。
+func manifestTotals(man *snapshot.Manifest) (files, bytes int64) {
+	if man.RootEntry != nil && man.RootEntry.DirSummary != nil {
+		return man.RootEntry.DirSummary.TotalFileCount, man.RootEntry.DirSummary.TotalFileSize
+	}
+	return int64(man.Stats.TotalFileCount), man.Stats.TotalFileSize
+}
+
+// shrinkGuard 判断本次快照 man 相对上一次完整快照是否文件数骤降；是则返回给用户看的原因，否则返回 ""。
+// previous 来自 FindPreviousManifests：若有完整快照，它排在第一个。
+func shrinkGuard(previous []*snapshot.Manifest, man *snapshot.Manifest) string {
+	if len(previous) == 0 || previous[0].IncompleteReason != "" {
+		return ""
+	}
+	prevRoot := previous[0].RootEntry
+	if prevRoot == nil || prevRoot.DirSummary == nil {
+		return ""
+	}
+	prevCount := prevRoot.DirSummary.TotalFileCount
+	cur, _ := manifestTotals(man)
+	if prevCount < shrinkGuardMinPrev || cur*100 >= prevCount*shrinkGuardPercent {
+		return ""
+	}
+	return fmt.Sprintf("源文件数骤降：上次 %d，本次 %d（低于 %d%%）；如确认请在 Web 上确认执行一次",
+		prevCount, cur, shrinkGuardPercent)
 }
 
 // startPeriodicFlush 启动一个 goroutine：每收到一次 trigger 就 Flush 写会话。返回的函数停止它并等待退出，
