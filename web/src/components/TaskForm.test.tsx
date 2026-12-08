@@ -51,6 +51,24 @@ describe('TaskForm', () => {
     expect(got.mirror.trashDays).toBe(7)
   })
 
+  it('编辑已有镜像任务时 deleteRatio 0.25 回显为 25', () => {
+    render(
+      <TaskForm
+        repos={repos}
+        endpoints={endpoints}
+        onSubmit={() => {}}
+        onCancel={() => {}}
+        initial={{
+          id: 't1', name: 'm', mode: 'mirror', sourceEndpointId: '', sourcePath: '/src',
+          targetRepoIds: [], mirrorTargets: [{ endpointId: 'e1', subPath: '' }],
+          mirror: { deleteMinFiles: 50, deleteRatio: 0.25, trashDays: 0 }, watch: false,
+          schedule: { kind: 'manual' }, excludes: [], retention: null, enabled: true,
+        }}
+      />,
+    )
+    expect(screen.getByLabelText('且超过 X%')).toHaveValue(25)
+  })
+
   it('备份模式提交 targetRepoIds，没有 mirrorTargets', async () => {
     const onSubmit = setup()
     await userEvent.type(screen.getByLabelText('名称'), 'b')

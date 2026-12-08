@@ -58,7 +58,7 @@ function ChannelForm({
       </Field>
       {kind === 'feishu' && (
         <Field label="签名密钥" htmlFor="nc-secret" hint="可选；未修改时保持原值">
-          <input id="nc-secret" className={inputCls} value={secret} onChange={(e) => setSecret(e.target.value)} />
+          <input id="nc-secret" type="password" className={inputCls} value={secret} onChange={(e) => setSecret(e.target.value)} />
         </Field>
       )}
       <Field label="通知方式" htmlFor="nc-mode">

@@ -333,7 +333,7 @@ export function TaskForm({
                 <input
                   id="mirror-pct"
                   type="number"
-                  min={0}
+                  min={0.1}
                   max={100}
                   step="any"
                   className={inputCls}
@@ -344,7 +344,7 @@ export function TaskForm({
             </div>
             <p className="text-xs text-gray-500">
               计划删除的文件数同时达到「至少 N 个」且超过目标现有文件的 X%
-              时，任务暂停并等待确认
+              时，任务暂停并等待确认（比例须大于 0；不改动则默认 10%）
             </p>
           </div>
           <Field
