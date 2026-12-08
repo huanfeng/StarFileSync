@@ -142,6 +142,9 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	rctx, ci := fs.AddConfig(fctx)
 	ci.BackupDir = backupDir
 	ci.MaxDelete = maxDelete
+	// 目标不区分大小写（SMB、Windows/macOS 本地盘）时，源里只改了大小写的文件
+	// 会被当作同一个文件而跳过，目标保留旧名；FixCase 让 rclone 把目标改成源的大小写。
+	ci.FixCase = true
 	group := newGroupName()
 	rctx = accounting.WithStatsGroup(rctx, group)
 	defer deleteGroup(group)
