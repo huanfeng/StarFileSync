@@ -461,3 +461,21 @@ func TestMirror_TrashCacheNotPinnedAfterRun(t *testing.T) {
 		t.Errorf("pinned cache entries %d -> %d", pinnedBefore, pinnedAfter)
 	}
 }
+
+func TestMirror_EmptyAfterExcludesAborts(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		f := newFixture(t)
+		writeFile(t, f.srcDir, "a.tmp", "1")
+		writeFile(t, f.srcDir, "sub/b.tmp", "2")
+		writeN(t, f.dstDir, 3)
+		f.options.Excludes = []string{"*.tmp"}
+		f.options.SkipGuard = skip
+		res := f.run()
+		if res.Status != StatusFailed {
+			t.Fatalf("skip=%v status=%q msg=%s", skip, res.Status, res.Message)
+		}
+		if n := countFiles(t, f.dstDir); n != 3 {
+			t.Fatalf("skip=%v dst files=%d want 3", skip, n)
+		}
+	}
+}

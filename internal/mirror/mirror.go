@@ -95,6 +95,13 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	if err != nil {
 		return Result{Status: StatusFailed, Message: err.Error(), Err: err}
 	}
+	// 排除规则过滤后源为空同样中止：否则小目标或 SkipGuard 会把目标删光。
+	if has, err := hasFiles(fctx, src); err != nil {
+		return errResult(ctx, fmt.Errorf("源目录不可访问: %w", err))
+	} else if !has {
+		return Result{Status: StatusFailed, Message: "源目录在排除规则过滤后为空，已中止镜像（未做任何删除）",
+			Err: errors.New("mirror: source is empty after excludes")}
+	}
 
 	var backupDir string
 	if opt.TrashDays > 0 {
@@ -203,6 +210,14 @@ func plan(ctx context.Context, src, dst fs.Fs) (d, n int64, err error) {
 		return 0, 0, fmt.Errorf("统计目标端文件数: %w", err)
 	}
 	return d, n, nil
+}
+
+// hasFiles 判断 f 下（受 ctx 过滤器约束）是否至少有一个文件。
+// 只算文件：只剩空目录时镜像下去同样会清空目标。不用提前终止遍历的做法，
+// 因为 rclone 会把回调返回的错误记成 ERROR 日志。
+func hasFiles(ctx context.Context, f fs.Fs) (bool, error) {
+	n, err := countObjects(ctx, f)
+	return n > 0, err
 }
 
 // countObjects 统计 f 下（受 ctx 过滤器约束）的文件数；目录不存在视为 0。
