@@ -107,8 +107,13 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 		if err != nil {
 			return errResult(ctx, fmt.Errorf("打开回收站目录: %w", err))
 		}
-		// 以 Fs 自身的规范名放入 rclone 缓存，sync 解析 BackupDir 时直接命中，
-		// 不会走 fs.NewFs。运行期间 Pin 住防止过期。
+		// 以 Fs 自身的规范名（"wfs-<id>:<根>/.wfs-trash/<日期>"）放入 rclone 缓存，
+		// sync 解析 BackupDir 时直接命中，不会走 fs.NewFs。运行期间 Pin 住防止过期，
+		// 结束后 Unpin，条目按缓存过期时间自动回收。
+		// 不用随机键：fs/cache 会把「非规范键 → 规范名」写进永不过期的 remap 表，
+		// 每次运行泄漏一条；能清它的只有按前缀批量删除的 ClearMappingsPrefix/ClearConfig，
+		// 会误伤同端点并发运行的条目。同一规范名下的 Fs 语义等价，并发运行 Put 覆盖无害，
+		// Pin 计数按键累加，各自 Unpin 互不影响。
 		backupDir = fs.ConfigString(tfs)
 		cache.Put(backupDir, tfs)
 		cache.Pin(tfs)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/cache"
 
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
 )
@@ -419,5 +420,44 @@ func TestMirror_CanceledContext(t *testing.T) {
 	}
 	if n := countFiles(t, f.dstDir); n != 5 {
 		t.Fatalf("dst files=%d want 5", n)
+	}
+}
+
+// 回收站移动应为本地后端的服务端 Move（rename），即同一个 inode，而不是复制后删除。
+func TestMirror_TrashIsServerSideMove(t *testing.T) {
+	f := newFixture(t)
+	f.options.TrashDays = 30
+	writeFile(t, f.srcDir, "keep.txt", "keep")
+	writeFile(t, f.dstDir, "gone.txt", "bye")
+	before, err := os.Stat(filepath.Join(f.dstDir, "gone.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := f.run(); res.Status != "success" {
+		t.Fatalf("status=%q err=%v", res.Status, res.Err)
+	}
+	after, err := os.Stat(filepath.Join(f.dstDir, ".wfs-trash", "2026-12-08", "gone.txt"))
+	if err != nil {
+		t.Fatalf("trash file missing: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("trash file is not the same inode: backup-dir used copy instead of server-side move")
+	}
+}
+
+// 回收站 Fs 运行期间被 Pin 进 rclone fs 缓存，运行结束必须 Unpin，不随运行次数累积。
+func TestMirror_TrashCacheNotPinnedAfterRun(t *testing.T) {
+	pinnedBefore, _ := cache.EntriesWithPinCount()
+	for i := 0; i < 3; i++ {
+		f := newFixture(t)
+		f.options.TrashDays = 30
+		writeFile(t, f.srcDir, "a.txt", "a")
+		writeFile(t, f.dstDir, "b.txt", "b")
+		if res := f.run(); res.Status != "success" {
+			t.Fatalf("status=%q err=%v", res.Status, res.Err)
+		}
+	}
+	if pinnedAfter, _ := cache.EntriesWithPinCount(); pinnedAfter != pinnedBefore {
+		t.Errorf("pinned cache entries %d -> %d", pinnedBefore, pinnedAfter)
 	}
 }
