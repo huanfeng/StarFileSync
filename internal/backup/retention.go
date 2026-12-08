@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
@@ -32,12 +31,12 @@ func ApplyRetention(ctx context.Context, m *repomgr.Manager, repoID string, src 
 // 先把任务的保留设置写成源目录级策略（见 taskRetention），再按生效策略清理。
 // t.Retention 为 nil 时源目录级策略是显式永久保留，此时只会删除过期的未完成（检查点）快照。
 func ApplyTaskRetention(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string) (deleted int, err error) {
-	abs, err := filepath.Abs(t.SourcePath)
+	key, err := TaskSourceKey(ctx, m, t)
 	if err != nil {
-		return 0, fmt.Errorf("retention: resolve source path: %w", err)
+		return 0, fmt.Errorf("retention: %w", err)
 	}
 	return withWriter(ctx, m, repoID, func(ctx context.Context, w repo.RepositoryWriter) (int, error) {
-		src := SourceInfo(w.ClientOptions().Hostname, abs)
+		src := SourceInfo(w.ClientOptions().Hostname, key)
 		if err := writeTaskRetention(ctx, w, src, t.Retention); err != nil {
 			return 0, err
 		}

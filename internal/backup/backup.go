@@ -131,6 +131,20 @@ func SourceKey(t store.Task, ep *endpoint.Endpoint) string {
 	return ep.ID + ":" + path.Clean("/"+t.SourcePath)
 }
 
+// TaskSourceKey 解析任务 t 的源标识（见 SourceKey）。远端源需要经 m 查到端点；查不到时返回错误，
+// 不退回本机路径（否则会把策略写到、或从中清理一个毫不相干的本机来源）。
+// 备份、保留清理以及按任务查询快照都应使用它，保证三者指向同一个 kopia 来源。
+func TaskSourceKey(ctx context.Context, m *repomgr.Manager, t store.Task) (string, error) {
+	if t.SourceEndpointID == "" {
+		return SourceKey(t, nil), nil
+	}
+	ep, err := m.Endpoint(ctx, t.SourceEndpointID)
+	if err != nil {
+		return "", fmt.Errorf("backup: source endpoint: %w", err)
+	}
+	return SourceKey(t, &ep), nil
+}
+
 // Run 等同于 RunWith(ctx, m, t, repoID, RunOptions{}, onProgress)。
 func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, onProgress func(Progress)) Result {
 	return RunWith(ctx, m, t, repoID, RunOptions{}, onProgress)
@@ -214,6 +228,7 @@ func openSource(ctx context.Context, m *repomgr.Manager, t store.Task) (fs.Direc
 	if err != nil {
 		return nil, "", err
 	}
+	// 与 TaskSourceKey 同一规则；这里已持有端点，直接计算以免重复查询。
 	return dir, SourceKey(t, &ep), nil
 }
 
@@ -252,6 +267,7 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, root fs.
 		return canceled(ctx, fmt.Errorf("snapshot incomplete: %s", man.IncompleteReason))
 	}
 
+	// blocked 时上传期间的 kopia 检查点可能已留下未完成快照清单；随后的 ApplyTaskRetention（expire）会清理它们。
 	if !opt.SkipGuard {
 		if msg := shrinkGuard(previous, man); msg != "" {
 			files, bytes := manifestTotals(man)

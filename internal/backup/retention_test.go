@@ -221,3 +221,73 @@ func fmtRetention(r policy.RetentionPolicy) string {
 	return fmt.Sprintf("latest=%s hourly=%s daily=%s weekly=%s monthly=%s annual=%s",
 		v(r.KeepLatest), v(r.KeepHourly), v(r.KeepDaily), v(r.KeepWeekly), v(r.KeepMonthly), v(r.KeepAnnual))
 }
+
+// 远端源任务的保留清理只作用于 SourceKey 对应的来源，不触碰同仓库中路径相同的本机任务。
+func TestRetention_RemoteTaskUsesSourceKey(t *testing.T) {
+	m := newManager(t)
+	ctx := context.Background()
+	local := t.TempDir()
+	remoteRoot := t.TempDir()
+	ep := addSourceEndpoint(t, remoteRoot)
+	// 远端子路径字面上与本机任务的绝对路径相同：旧实现用 filepath.Abs(SourcePath) 会撞到本机来源。
+	rt := remoteTask(ep, local)
+	rt.ID = "remote"
+	keep1 := store.Retention{KeepLatest: 1}
+	rt.Retention = &keep1
+	lt := task(local)
+
+	for i := range 3 {
+		writeFile(t, filepath.Join(local, "f.txt"), fmt.Sprintf("l%d", i))
+		writeFile(t, filepath.Join(remoteRoot, local, "f.txt"), fmt.Sprintf("r%d", i))
+		if res := Run(ctx, m, lt, testRepo, nil); res.Status != StatusSuccess {
+			t.Fatalf("local run: %q %v", res.Status, res.Err)
+		}
+		if res := Run(ctx, m, rt, testRepo, nil); res.Status != StatusSuccess {
+			t.Fatalf("remote run: %q %v", res.Status, res.Err)
+		}
+	}
+	key := SourceKey(rt, &ep)
+	if n := len(listSnapshots(t, m, key)); n != 3 {
+		t.Fatalf("remote snapshots before = %d, want 3", n)
+	}
+
+	n, err := ApplyTaskRetention(ctx, m, rt, testRepo)
+	if err != nil || n != 2 {
+		t.Fatalf("ApplyTaskRetention = %d, %v; want 2, nil", n, err)
+	}
+	if got := len(listSnapshots(t, m, key)); got != 1 {
+		t.Errorf("remote snapshots after = %d, want 1", got)
+	}
+	if got := len(listSnapshots(t, m, local)); got != 3 {
+		t.Errorf("local task snapshots = %d, want 3 (untouched)", got)
+	}
+	// 本机路径上不应出现保留策略。
+	rep := openRepo(t, m)
+	if pol, err := policy.GetDefinedPolicy(ctx, rep, SourceInfo(testNode, local)); err == nil {
+		if kl := pol.RetentionPolicy.KeepLatest; kl != nil && *kl == 1 {
+			t.Errorf("remote retention leaked onto local source policy")
+		}
+	}
+}
+
+func TestRetention_RemoteTaskUnknownEndpointFails(t *testing.T) {
+	m := newManager(t)
+	tk := task("/whatever")
+	tk.SourceEndpointID = "no-such"
+	if _, err := ApplyTaskRetention(context.Background(), m, tk, testRepo); err == nil {
+		t.Fatal("ApplyTaskRetention err = nil, want error for unknown source endpoint")
+	}
+}
+
+func TestTaskSourceKey(t *testing.T) {
+	m := newManager(t)
+	ep := addSourceEndpoint(t, t.TempDir())
+	ctx := context.Background()
+	if got, err := TaskSourceKey(ctx, m, remoteTask(ep, "a/b")); err != nil || got != ep.ID+":/a/b" {
+		t.Errorf("remote = %q, %v", got, err)
+	}
+	abs, _ := filepath.Abs("x")
+	if got, err := TaskSourceKey(ctx, m, task("x")); err != nil || got != abs {
+		t.Errorf("local = %q, %v", got, err)
+	}
+}
