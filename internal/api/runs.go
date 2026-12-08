@@ -23,6 +23,18 @@ type statusDTO struct {
 	Progress     *progressDTO `json:"progress"`
 	LastStatus   string       `json:"lastStatus"`
 	LastFinished *time.Time   `json:"lastFinished"`
+	// Blocked 表示最近一次运行被防护拦下，等待 POST /api/tasks/{id}/confirm。
+	Blocked        bool               `json:"blocked"`
+	BlockedMessage string             `json:"blockedMessage"`
+	WatchDegraded  bool               `json:"watchDegraded"`
+	MirrorProgress *mirrorProgressDTO `json:"mirrorProgress"` // 仅镜像运行中非 null
+}
+
+type mirrorProgressDTO struct {
+	CheckedFiles     int64 `json:"checkedFiles"`
+	TransferredFiles int64 `json:"transferredFiles"`
+	TransferredBytes int64 `json:"transferredBytes"`
+	Deletes          int64 `json:"deletes"`
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
@@ -30,9 +42,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	out := make([]statusDTO, 0, len(list))
 	for _, st := range list {
 		d := statusDTO{TaskID: st.TaskID, Running: st.Running, Pending: st.Pending, NextRun: st.NextRun,
-			LastStatus: st.LastStatus, LastFinished: st.LastFinished}
+			LastStatus: st.LastStatus, LastFinished: st.LastFinished,
+			Blocked: st.Blocked, BlockedMessage: st.BlockedMessage, WatchDegraded: st.WatchDegraded}
 		if p := st.Progress; p != nil {
 			d.Progress = &progressDTO{p.HashedFiles, p.HashedBytes, p.UploadedBytes, p.CurrentPath}
+		}
+		if p := st.MirrorProgress; p != nil {
+			d.MirrorProgress = &mirrorProgressDTO{p.CheckedFiles, p.TransferredFiles, p.TransferredBytes, p.Deletes}
 		}
 		out = append(out, d)
 	}
@@ -42,7 +58,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 type runDTO struct {
 	ID          int64      `json:"id"`
 	TaskID      string     `json:"taskId"`
-	RepoID      string     `json:"repoId"`
+	RepoID      string     `json:"repoId"`     // 目标 ID：targetKind 为 repo 时是仓库 ID，为 endpoint 时是端点 ID
+	TargetKind  string     `json:"targetKind"` // "repo" | "endpoint"
 	Status      string     `json:"status"`
 	StartedAt   time.Time  `json:"startedAt"`
 	FinishedAt  *time.Time `json:"finishedAt"`
@@ -59,7 +76,11 @@ func toRunDTO(r store.Run) runDTO {
 	if fp == nil {
 		fp = []string{}
 	}
-	return runDTO{r.ID, r.TaskID, r.RepoID, r.Status, r.StartedAt, r.FinishedAt, r.Files, r.Bytes, r.ErrorCount, r.Message, fp, r.SnapshotID}
+	kind := r.TargetKind
+	if kind == "" {
+		kind = "repo"
+	}
+	return runDTO{r.ID, r.TaskID, r.RepoID, kind, r.Status, r.StartedAt, r.FinishedAt, r.Files, r.Bytes, r.ErrorCount, r.Message, fp, r.SnapshotID}
 }
 
 // intParam 读取非负整数查询参数，缺省返回 def。

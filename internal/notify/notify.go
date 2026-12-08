@@ -310,8 +310,10 @@ func (n *Notifier) send(ctx context.Context, ch store.NotifyChannel, msg Message
 	return s.Send(ctx, ch, msg)
 }
 
-// Test 同步向渠道发送一条测试消息。
+// Test 同步向渠道发送一条测试消息。只尝试一次、不重试（单次请求超时 10 秒），
+// 以便 API 能及时返回结果。
 func (n *Notifier) Test(ctx context.Context, channelID string) error {
+	ctx = withSingleAttempt(ctx)
 	ch, err := n.st.GetNotifyChannel(ctx, channelID)
 	if err != nil {
 		return err

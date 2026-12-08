@@ -1,13 +1,16 @@
 package api
 
 import (
+	"errors"
 	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
 	"time"
 
+	"github.com/huanfeng/wind-filesync/internal/backup"
 	"github.com/huanfeng/wind-filesync/internal/browse"
+	"github.com/huanfeng/wind-filesync/internal/store"
 )
 
 type snapshotDTO struct {
@@ -32,7 +35,24 @@ func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.repo(w, r); !ok {
 		return
 	}
-	snaps, err := browse.ListSnapshots(r.Context(), s.d.Repos, r.PathValue("id"), r.URL.Query().Get("source"))
+	source := r.URL.Query().Get("source")
+	if id := r.URL.Query().Get("task"); id != "" {
+		// 按任务筛选：源键由服务端计算（远端源为 "<端点ID>:/<子路径>"），优先于 source。
+		t, err := s.d.Store.GetTask(r.Context(), id)
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, badf("task %q does not exist", id))
+			return
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if source, err = backup.TaskSourceKey(r.Context(), s.d.Repos, t); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	snaps, err := browse.ListSnapshots(r.Context(), s.d.Repos, r.PathValue("id"), source)
 	if err != nil {
 		writeErr(w, err)
 		return

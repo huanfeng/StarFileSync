@@ -23,6 +23,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
 	"github.com/huanfeng/wind-filesync/internal/config"
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/wind-filesync/internal/notify"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/runner"
 	"github.com/huanfeng/wind-filesync/internal/store"
@@ -63,7 +64,8 @@ func newEnv(t *testing.T) *testEnv {
 	r := runner.New(st, m, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Start(ctx)
-	s := New(Deps{Store: st, Repos: m, Runner: r, NodeName: cfg.NodeName})
+	nt := notify.New(st, notify.DefaultSenders(), time.Now)
+	s := New(Deps{Store: st, Repos: m, Runner: r, Notifier: nt, NodeName: cfg.NodeName})
 	srv := httptest.NewServer(s.Handler())
 	jar, _ := cookiejar.New(nil)
 	e := &testEnv{t: t, srv: srv, client: &http.Client{Jar: jar}, st: st, m: m}
@@ -405,6 +407,16 @@ func TestAPI_FullBackupFlow(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != "success" {
 		t.Fatalf("runs = %+v", runs)
 	}
+
+	// 按任务筛选快照（服务端用 TaskSourceKey 解析源）
+	var snaps []struct {
+		ID string `json:"id"`
+	}
+	e.call("GET", "/api/repos/"+f.repoID+"/snapshots?task="+f.taskID, nil, 200, &snaps)
+	if len(snaps) != 1 || snaps[0].ID != f.snapID {
+		t.Fatalf("snapshots by task = %+v", snaps)
+	}
+	e.call("GET", "/api/repos/"+f.repoID+"/snapshots?task=nope", nil, 400, nil)
 }
 
 func TestAPI_FileRange(t *testing.T) {
@@ -580,4 +592,305 @@ func TestAPI_TaskValidationAndConflict(t *testing.T) {
 	e.call("DELETE", "/api/tasks/"+t1.ID, nil, 204, nil)
 	e.call("DELETE", "/api/repos/"+r1.ID, nil, 204, nil)
 	e.call("DELETE", "/api/tasks/"+t1.ID, nil, 404, nil)
+}
+
+type testTask struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Mode             string   `json:"mode"`
+	SourceEndpointID string   `json:"sourceEndpointId"`
+	SourcePath       string   `json:"sourcePath"`
+	TargetRepoIDs    []string `json:"targetRepoIds"`
+	MirrorTargets    []struct {
+		EndpointID string `json:"endpointId"`
+		SubPath    string `json:"subPath"`
+	} `json:"mirrorTargets"`
+	Mirror struct {
+		DeleteMinFiles int     `json:"deleteMinFiles"`
+		DeleteRatio    float64 `json:"deleteRatio"`
+		TrashDays      int     `json:"trashDays"`
+	} `json:"mirror"`
+	Watch bool `json:"watch"`
+}
+
+func mirrorTask(name, src string, targets ...map[string]any) map[string]any {
+	return map[string]any{"name": name, "mode": "mirror", "sourcePath": src, "mirrorTargets": targets,
+		"schedule": map[string]any{"kind": "manual"}, "enabled": true}
+}
+
+func mt(ep, sub string) map[string]any { return map[string]any{"endpointId": ep, "subPath": sub} }
+
+func TestAPI_MirrorTaskRoundTrip(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	src := t.TempDir()
+	req := mirrorTask("m1", src, mt(ep, "/a/../mirror/"))
+	req["mirror"] = map[string]any{"deleteMinFiles": 10, "deleteRatio": 0.5, "trashDays": 7}
+	req["watch"] = true
+	var created testTask
+	e.call("POST", "/api/tasks", req, 201, &created)
+	var got testTask
+	e.call("GET", "/api/tasks/"+created.ID, nil, 200, &got)
+	if got.Mode != "mirror" || got.SourcePath != src || got.SourceEndpointID != "" || !got.Watch ||
+		len(got.MirrorTargets) != 1 || got.MirrorTargets[0].EndpointID != ep || got.MirrorTargets[0].SubPath != "mirror" ||
+		got.Mirror.DeleteMinFiles != 10 || got.Mirror.DeleteRatio != 0.5 || got.Mirror.TrashDays != 7 ||
+		got.TargetRepoIDs == nil || len(got.TargetRepoIDs) != 0 {
+		t.Fatalf("task = %+v", got)
+	}
+	// 未给 mirror 选项时返回默认值
+	var t2 testTask
+	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(ep, "other")), 201, &t2)
+	if t2.Mirror.DeleteMinFiles != 50 || t2.Mirror.DeleteRatio != 0.1 || t2.Mirror.TrashDays != 0 {
+		t.Fatalf("defaults = %+v", t2.Mirror)
+	}
+	// 旧客户端不带 mode：按 backup 处理
+	r1, _ := e.repo(ep, "repo", "pw")
+	var b testTask
+	e.call("POST", "/api/tasks", map[string]any{"name": "b", "sourcePath": t.TempDir(), "targetRepoIds": []string{r1.ID},
+		"schedule": map[string]any{"kind": "manual"}, "enabled": true}, 201, &b)
+	if b.Mode != "backup" || b.MirrorTargets == nil || len(b.MirrorTargets) != 0 {
+		t.Fatalf("backup = %+v", b)
+	}
+	// 校验
+	bad := func(m map[string]any) { e.t.Helper(); e.call("POST", "/api/tasks", m, 400, nil) }
+	bad(mirrorTask("x", t.TempDir()))                                 // 无目标
+	bad(mirrorTask("x", t.TempDir(), mt("nope", "a")))                // 端点不存在
+	bad(mirrorTask("x", t.TempDir(), mt(ep, "d"), mt(ep, "/d/")))     // 重复目标
+	bad(mirrorTask("x", t.TempDir(), mt(ep, "d1"), mt(ep, "d1/sub"))) // 任务内目标互相包含
+	bad(mirrorTask("x", t.TempDir(), mt(ep, "repo/inner")))           // 落在仓库目录里
+	bad(mirrorTask("x", t.TempDir(), mt(ep, "")))                     // 包含仓库目录
+	withRepos := mirrorTask("x", t.TempDir(), mt(ep, "z"))
+	withRepos["targetRepoIds"] = []string{r1.ID}
+	bad(withRepos)
+	for _, o := range []map[string]any{{"deleteMinFiles": -1}, {"deleteRatio": 1.5}, {"deleteRatio": -0.1}, {"trashDays": 4000}} {
+		m := mirrorTask("x", t.TempDir(), mt(ep, "z"))
+		m["mirror"] = o
+		bad(m)
+	}
+	bb := map[string]any{"name": "b2", "mode": "backup", "sourcePath": t.TempDir(), "targetRepoIds": []string{r1.ID},
+		"mirrorTargets": []map[string]any{mt(ep, "q")}, "schedule": map[string]any{"kind": "manual"}}
+	bad(bb)
+	bm := mirrorTask("x", t.TempDir(), mt(ep, "z"))
+	bm["mode"] = "weird"
+	bad(bm)
+}
+
+func TestAPI_MirrorOverlapRejected(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	// 源在目标里面
+	os.MkdirAll(filepath.Join(root, "dst", "src"), 0o755)
+	e.call("POST", "/api/tasks", mirrorTask("x", filepath.Join(root, "dst", "src"), mt(ep, "dst")), 400, nil)
+	// 目标在源里面
+	e.call("POST", "/api/tasks", mirrorTask("x", root, mt(ep, "dst")), 400, nil)
+	// 相同
+	e.call("POST", "/api/tasks", mirrorTask("x", filepath.Join(root, "dst"), mt(ep, "dst")), 400, nil)
+	// 前缀相同但不包含：允许
+	e.call("POST", "/api/tasks", mirrorTask("ok", filepath.Join(root, "dst2"), mt(ep, "dst")), 201, nil)
+	// 远端源（端点 + 子路径）与同端点目标重叠
+	ep2, _ := e.localEndpoint()
+	rs := mirrorTask("x", "/data/", mt(ep2, "data/x"))
+	rs["sourceEndpointId"] = ep2
+	e.call("POST", "/api/tasks", rs, 400, nil)
+	rs["mirrorTargets"] = []map[string]any{mt(ep2, "other")}
+	var got testTask
+	e.call("POST", "/api/tasks", rs, 201, &got)
+	if got.SourcePath != "data" || got.SourceEndpointID != ep2 {
+		t.Fatalf("remote source = %+v", got)
+	}
+}
+
+func TestAPI_MirrorTargetConflict(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	var t1 testTask
+	e.call("POST", "/api/tasks", mirrorTask("m1", t.TempDir(), mt(ep, "shared")), 201, &t1)
+	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(ep, "shared/")), 409, nil)
+	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(ep, "shared/inner")), 409, nil)
+	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(ep, "")), 409, nil)
+	// 更新自身不冲突
+	e.call("PUT", "/api/tasks/"+t1.ID, mirrorTask("m1b", t.TempDir(), mt(ep, "shared")), 200, nil)
+	e.call("POST", "/api/tasks", mirrorTask("m3", t.TempDir(), mt(ep, "elsewhere")), 201, nil)
+}
+
+func TestAPI_WatchRemoteRejected(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	ep2, _ := e.localEndpoint()
+	r1, _ := e.repo(ep2, "r", "pw")
+	m := map[string]any{"name": "w", "sourceEndpointId": ep, "sourcePath": "data", "targetRepoIds": []string{r1.ID},
+		"schedule": map[string]any{"kind": "manual"}, "watch": true}
+	e.call("POST", "/api/tasks", m, 400, nil)
+	m["watch"] = false
+	var got testTask
+	e.call("POST", "/api/tasks", m, 201, &got)
+	if got.SourceEndpointID != ep || got.SourcePath != "data" {
+		t.Fatalf("task = %+v", got)
+	}
+	// 远端源端点不存在
+	m["sourceEndpointId"] = "nope"
+	e.call("POST", "/api/tasks", m, 400, nil)
+	// R11：远端源同源（SourceKey 相同）且共享仓库 → 409
+	m["sourceEndpointId"] = ep
+	m["sourcePath"] = "/data/"
+	e.call("POST", "/api/tasks", m, 409, nil)
+}
+
+func TestAPI_ConfirmTriggers(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "f.txt"), []byte("mirror me"), 0o644)
+	var tk testTask
+	e.call("POST", "/api/tasks", mirrorTask("m", src, mt(ep, "out")), 201, &tk)
+	e.call("POST", "/api/tasks/nope/confirm", nil, 404, nil)
+	e.call("POST", "/api/tasks/"+tk.ID+"/confirm", nil, 202, nil)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		var ss []struct {
+			TaskID         string  `json:"taskId"`
+			Running        bool    `json:"running"`
+			LastStatus     string  `json:"lastStatus"`
+			Blocked        *bool   `json:"blocked"`
+			BlockedMessage *string `json:"blockedMessage"`
+			WatchDegraded  *bool   `json:"watchDegraded"`
+		}
+		code, b, _ := e.do("GET", "/api/status", nil)
+		if code != 200 || !strings.Contains(string(b), `"mirrorProgress"`) {
+			t.Fatalf("status = %d %s", code, b)
+		}
+		json.Unmarshal(b, &ss)
+		done := false
+		for _, s := range ss {
+			if s.Blocked == nil || s.BlockedMessage == nil || s.WatchDegraded == nil {
+				t.Fatalf("status fields missing: %s", b)
+			}
+			if s.TaskID == tk.ID && !s.Running && s.LastStatus != "" {
+				if s.LastStatus != "success" {
+					t.Fatalf("status = %s", b)
+				}
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("confirm did not run the task")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "out", "f.txt")); string(got) != "mirror me" {
+		t.Fatalf("mirrored = %q", got)
+	}
+	var runs []struct {
+		TargetKind string `json:"targetKind"`
+		RepoID     string `json:"repoId"`
+		Status     string `json:"status"`
+	}
+	e.call("GET", "/api/runs?task="+tk.ID, nil, 200, &runs)
+	if len(runs) != 1 || runs[0].TargetKind != "endpoint" || runs[0].RepoID != ep || runs[0].Status != "success" {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestAPI_NotifyChannelSecretMasked(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	req := map[string]any{"name": "fs", "kind": "feishu", "url": "https://open.feishu.cn/hook/abc", "secret": "FsSecret123",
+		"mode": "throttle", "throttleMinutes": 0, "notifyRecovery": true, "enabled": true}
+	code, b, _ := e.do("POST", "/api/notify/channels", req)
+	if code != 201 || strings.Contains(string(b), "FsSecret123") || !strings.Contains(string(b), `"secret":"******"`) {
+		t.Fatalf("create = %d %s", code, b)
+	}
+	var c struct {
+		ID              string `json:"id"`
+		ThrottleMinutes int    `json:"throttleMinutes"`
+		NotifyRecovery  bool   `json:"notifyRecovery"`
+		URL             string `json:"url"`
+	}
+	json.Unmarshal(b, &c)
+	if c.ThrottleMinutes != 60 || !c.NotifyRecovery || c.URL != req["url"] {
+		t.Fatalf("channel = %+v", c)
+	}
+	for _, p := range []string{"/api/notify/channels", "/api/notify/channels/" + c.ID} {
+		code, b, _ := e.do("GET", p, nil)
+		if code != 200 || strings.Contains(string(b), "FsSecret123") || !strings.Contains(string(b), "******") {
+			t.Fatalf("GET %s = %d %s", p, code, b)
+		}
+	}
+	req["secret"] = "******"
+	req["name"] = "fs2"
+	e.call("PUT", "/api/notify/channels/"+c.ID, req, 200, nil)
+	got, err := e.st.GetNotifyChannel(context.Background(), c.ID)
+	if err != nil || got.Secret != "FsSecret123" || got.Name != "fs2" {
+		t.Fatalf("stored = %+v %v", got, err)
+	}
+	// 无 secret 时返回空串
+	var w struct {
+		Secret string `json:"secret"`
+	}
+	e.call("POST", "/api/notify/channels", map[string]any{"name": "wh", "kind": "webhook", "url": "http://h/x", "mode": "every", "enabled": true}, 201, &w)
+	if w.Secret != "" {
+		t.Fatalf("webhook secret = %q", w.Secret)
+	}
+	// 校验
+	for _, m := range []map[string]any{
+		{"name": "x", "kind": "slack", "url": "http://h", "mode": "every"},
+		{"name": "x", "kind": "webhook", "url": "ftp://h/x", "mode": "every"},
+		{"name": "x", "kind": "webhook", "url": "/relative", "mode": "every"},
+		{"name": "x", "kind": "webhook", "url": "http://h", "mode": "sometimes"},
+		{"name": "x", "kind": "webhook", "url": "http://h", "mode": "throttle", "throttleMinutes": -5},
+		{"name": "x", "kind": "webhook", "url": "http://h", "mode": "digest", "digestAt": "25:00"},
+		{"name": "x", "kind": "webhook", "url": "http://h", "mode": "digest"},
+		{"name": "", "kind": "webhook", "url": "http://h", "mode": "every"},
+	} {
+		e.call("POST", "/api/notify/channels", m, 400, nil)
+	}
+	e.call("POST", "/api/notify/channels", map[string]any{"name": "d", "kind": "webhook", "url": "http://h", "mode": "digest", "digestAt": "09:30"}, 201, nil)
+	e.call("PUT", "/api/notify/channels/nope", req, 404, nil)
+	e.call("DELETE", "/api/notify/channels/"+c.ID, nil, 204, nil)
+	e.call("GET", "/api/notify/channels/"+c.ID, nil, 404, nil)
+	e.call("DELETE", "/api/notify/channels/"+c.ID, nil, 404, nil)
+}
+
+func TestAPI_NotifyTestSend(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	var hits atomic.Int32
+	var body atomic.Value
+	fail := atomic.Bool{}
+	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		body.Store(string(b))
+		if fail.Load() {
+			w.WriteHeader(500)
+		}
+	}))
+	defer recv.Close()
+	var c idResp
+	e.call("POST", "/api/notify/channels", map[string]any{"name": "wh", "kind": "webhook", "url": recv.URL + "/hook?token=t",
+		"mode": "every", "enabled": true}, 201, &c)
+	var res struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	e.call("POST", "/api/notify/channels/"+c.ID+"/test", nil, 200, &res)
+	if !res.OK || hits.Load() != 1 || !strings.Contains(body.Load().(string), `"event":"test"`) {
+		t.Fatalf("test = %+v hits=%d body=%v", res, hits.Load(), body.Load())
+	}
+	// 失败：只尝试一次，返回 ok=false 和原因，不含 URL
+	fail.Store(true)
+	start := time.Now()
+	e.call("POST", "/api/notify/channels/"+c.ID+"/test", nil, 200, &res)
+	if res.OK || res.Error == "" || hits.Load() != 2 || strings.Contains(res.Error, "token=t") || time.Since(start) > 5*time.Second {
+		t.Fatalf("fail test = %+v hits=%d", res, hits.Load())
+	}
+	e.call("POST", "/api/notify/channels/nope/test", nil, 404, nil)
 }

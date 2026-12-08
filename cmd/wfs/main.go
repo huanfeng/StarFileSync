@@ -73,7 +73,7 @@ func run() error {
 	rn.Start(ctx)
 
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, NodeName: cfg.NodeName}).Handler())
+	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName}).Handler())
 	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{

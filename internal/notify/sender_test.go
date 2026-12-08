@@ -94,3 +94,21 @@ func TestWebhook_PayloadAndRetry(t *testing.T) {
 		t.Fatalf("sleeps=%v", sleeps)
 	}
 }
+
+func TestWebhook_SingleAttemptNoRetry(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	s := NewWebhookSender()
+	s.p.sleep = func(context.Context, time.Duration) { t.Error("must not sleep/retry") }
+	err := s.Send(withSingleAttempt(context.Background()), store.NotifyChannel{URL: srv.URL}, Message{})
+	if err == nil || hits != 1 {
+		t.Fatalf("err=%v hits=%d", err, hits)
+	}
+}

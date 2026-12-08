@@ -38,14 +38,29 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
+// singleAttemptKey 标记 ctx 只尝试一次、不重试（测试发送用，保证接口及时返回）。
+type singleAttemptKey struct{}
+
+func withSingleAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleAttemptKey{}, true)
+}
+
+func attempts(ctx context.Context) int {
+	if ctx.Value(singleAttemptKey{}) != nil {
+		return 1
+	}
+	return maxAttempts
+}
+
 func (p httpPoster) post(ctx context.Context, rawURL string, body any, check func([]byte) error) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
+	n := attempts(ctx)
 	var last error
 	backoff := time.Second
-	for i := 0; i < maxAttempts; i++ {
+	for i := 0; i < n; i++ {
 		if i > 0 {
 			p.sleep(ctx, backoff)
 			backoff *= 2
@@ -57,7 +72,10 @@ func (p httpPoster) post(ctx context.Context, rawURL string, body any, check fun
 			return nil
 		}
 	}
-	return fmt.Errorf("发送失败（已尝试 %d 次）: %w", maxAttempts, last)
+	if n == 1 {
+		return fmt.Errorf("发送失败: %w", last)
+	}
+	return fmt.Errorf("发送失败（已尝试 %d 次）: %w", n, last)
 }
 
 func (p httpPoster) once(ctx context.Context, rawURL string, data []byte, check func([]byte) error) error {

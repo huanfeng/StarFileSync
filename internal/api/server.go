@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/huanfeng/wind-filesync/internal/browse"
+	"github.com/huanfeng/wind-filesync/internal/notify"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/runner"
 	"github.com/huanfeng/wind-filesync/internal/store"
@@ -24,6 +25,7 @@ type Deps struct {
 	Store    *store.Store
 	Repos    *repomgr.Manager
 	Runner   *runner.Runner
+	Notifier *notify.Notifier // 可为 nil：测试发送接口返回 500
 	NodeName string
 }
 
@@ -74,9 +76,17 @@ func (s *Server) routes() {
 	priv("PUT /api/tasks/{id}", s.updateTask)
 	priv("DELETE /api/tasks/{id}", s.deleteTask)
 	priv("POST /api/tasks/{id}/run", s.runTask)
+	priv("POST /api/tasks/{id}/confirm", s.confirmTask)
 
 	priv("GET /api/status", s.status)
 	priv("GET /api/runs", s.listRuns)
+
+	priv("GET /api/notify/channels", s.listNotifyChannels)
+	priv("POST /api/notify/channels", s.createNotifyChannel)
+	priv("GET /api/notify/channels/{id}", s.getNotifyChannel)
+	priv("PUT /api/notify/channels/{id}", s.updateNotifyChannel)
+	priv("DELETE /api/notify/channels/{id}", s.deleteNotifyChannel)
+	priv("POST /api/notify/channels/{id}/test", s.testNotifyChannel)
 
 	priv("GET /api/repos/{id}/snapshots", s.listSnapshots)
 	priv("GET /api/repos/{id}/snapshots/{snap}/ls", s.lsSnapshot)
