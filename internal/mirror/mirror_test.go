@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/cache"
+	"github.com/rclone/rclone/fs/fserrors"
 
 	"github.com/huanfeng/wind-filesync/internal/endpoint"
 )
@@ -477,5 +479,110 @@ func TestMirror_EmptyAfterExcludesAborts(t *testing.T) {
 		if n := countFiles(t, f.dstDir); n != 3 {
 			t.Fatalf("skip=%v dst files=%d want 3", skip, n)
 		}
+	}
+}
+
+// stubSync 替换 syncFn：前 failFirst 次返回 err，之后走真实 sync；返回调用计数。
+func stubSync(t *testing.T, failFirst int, err error) *int {
+	t.Helper()
+	oldFn, oldDelay := syncFn, retryDelay
+	retryDelay = 0
+	calls := 0
+	syncFn = func(ctx context.Context, fdst, fsrc fs.Fs, deleteEmptySrcDirs bool) error {
+		calls++
+		if calls <= failFirst {
+			return err
+		}
+		return oldFn(ctx, fdst, fsrc, deleteEmptySrcDirs)
+	}
+	t.Cleanup(func() { syncFn, retryDelay = oldFn, oldDelay })
+	return &calls
+}
+
+func TestMirror_RetriesTransientFailure(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "a.txt", "A")
+	calls := stubSync(t, 2, errors.New("{Operation Failed}"))
+	res := f.run()
+	if res.Status != StatusSuccess {
+		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
+	}
+	if *calls != 3 {
+		t.Fatalf("calls=%d want 3", *calls)
+	}
+	if res.Transferred != 1 {
+		t.Errorf("Transferred=%d want 1（取最后一次）", res.Transferred)
+	}
+	if _, ok := readFile(t, f.dstDir, "a.txt"); !ok {
+		t.Error("a.txt 应已镜像")
+	}
+}
+
+func TestMirror_GivesUpAfterThreeAttempts(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "a.txt", "A")
+	calls := stubSync(t, 100, errors.New("{Operation Failed}"))
+	res := f.run()
+	if res.Status != StatusFailed {
+		t.Fatalf("status=%q", res.Status)
+	}
+	if *calls != 3 {
+		t.Fatalf("calls=%d want 3", *calls)
+	}
+}
+
+func TestMirror_NoRetryOnFatalError(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "a.txt", "A")
+	calls := stubSync(t, 100, fserrors.FatalError(errors.New("--max-delete threshold reached")))
+	res := f.run()
+	if res.Status != StatusFailed || *calls != 1 {
+		t.Fatalf("status=%q calls=%d", res.Status, *calls)
+	}
+}
+
+func TestMirror_NoRetryWhenCanceled(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "a.txt", "A")
+	f.open()
+	ctx, cancel := context.WithCancel(context.Background())
+	oldFn, oldDelay := syncFn, retryDelay
+	retryDelay = 0
+	calls := 0
+	syncFn = func(context.Context, fs.Fs, fs.Fs, bool) error {
+		calls++
+		cancel()
+		return errors.New("boom")
+	}
+	t.Cleanup(func() { syncFn, retryDelay = oldFn, oldDelay })
+	res := Run(ctx, f.src, f.dst, f.options, nil)
+	if res.Status != StatusCanceled || calls != 1 {
+		t.Fatalf("status=%q calls=%d", res.Status, calls)
+	}
+}
+
+// 重试沿用同一个 MaxDelete 上限（纵深防御不因重试而放宽）。
+func TestMirror_RetryKeepsMaxDelete(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "keep.txt", "k")
+	writeN(t, f.dstDir, 5)
+	var limits []int64
+	oldFn, oldDelay := syncFn, retryDelay
+	retryDelay = 0
+	syncFn = func(ctx context.Context, fdst, fsrc fs.Fs, d bool) error {
+		limits = append(limits, fs.GetConfig(ctx).MaxDelete)
+		if len(limits) < 3 {
+			return errors.New("{Operation Failed}")
+		}
+		return oldFn(ctx, fdst, fsrc, d)
+	}
+	t.Cleanup(func() { syncFn, retryDelay = oldFn, oldDelay })
+	res := f.run()
+	if res.Status != StatusSuccess {
+		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
+	}
+	// 注意：plan 的预演也走 rsync.Sync 而非 syncFn，所以这里只记录正式运行。
+	if len(limits) != 3 || limits[0] != 50 || limits[1] != 50 || limits[2] != 50 {
+		t.Fatalf("limits=%v want [50 50 50]", limits)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/filter"
+	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fs/rc"
 	rsync "github.com/rclone/rclone/fs/sync"
@@ -39,6 +41,14 @@ const TrashDir = ".wfs-trash"
 const (
 	trashDateLayout  = "2006-01-02"
 	progressInterval = 500 * time.Millisecond
+)
+
+const syncAttempts = 3 // 正式 sync 的最多尝试次数（含首次）
+
+var (
+	// syncFn 与 retryDelay 是测试注入点。
+	syncFn     = rsync.Sync
+	retryDelay = 2 * time.Second
 )
 
 // Options 控制一次镜像。
@@ -152,24 +162,26 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	// 目标不区分大小写（SMB、Windows/macOS 本地盘）时，源里只改了大小写的文件
 	// 会被当作同一个文件而跳过，目标保留旧名；FixCase 让 rclone 把目标改成源的大小写。
 	ci.FixCase = true
-	group := newGroupName()
-	rctx = accounting.WithStatsGroup(rctx, group)
-	defer deleteGroup(group)
-	stats := accounting.Stats(rctx)
 
-	snapshot := func() Progress {
-		return Progress{
-			CheckedFiles:     stats.GetChecks(),
-			TransferredFiles: stats.GetTransfers(),
-			TransferredBytes: stats.GetBytes(),
-			Deletes:          stats.GetDeletes(),
+	// 整体重试（等价 rclone CLI 的 --retries 3）：真实 NAS 的 SMB 并发删除偶发
+	// {Operation Failed}，再跑一次即成功。每次重试沿用同一个 ctx（同一 MaxDelete 上限，
+	// 不会绕过删除防护），换新的统计分组；Result 的统计只取最后一次尝试。
+	// 取消与致命错误（含 --max-delete 超限）不重试。
+	var p Progress
+	for attempt := 1; ; attempt++ {
+		p, err = syncOnce(rctx, src, dst, onProgress)
+		if err == nil || ctx.Err() != nil || fserrors.IsFatalError(err) || attempt >= syncAttempts {
+			break
+		}
+		slog.Warn("mirror: sync failed, retrying", "attempt", attempt, "err", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(retryDelay):
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	stopProgress := startProgress(snapshot, onProgress)
-	err = rsync.Sync(rctx, dst, src, false)
-	stopProgress()
-
-	p := snapshot()
 	res.Transferred, res.Deleted, res.Checks, res.Bytes = p.TransferredFiles, p.Deletes, p.CheckedFiles, p.TransferredBytes
 	if err != nil {
 		r := errResult(ctx, fmt.Errorf("镜像失败: %w", err))
@@ -182,12 +194,34 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	res.Message = fmt.Sprintf("传输 %d 个文件，删除 %d 个文件", res.Transferred, res.Deleted)
 	if opt.TrashDays > 0 {
 		// 清理不带过滤器（过滤器排除了 .wfs-trash），统计计入本次分组但不影响已取的结果。
+		group := newGroupName()
+		defer deleteGroup(group)
 		pctx := accounting.WithStatsGroup(ctx, group)
 		if err := purgeTrash(pctx, dst, now(), opt.TrashDays); err != nil {
 			res.Message += "；回收站清理失败: " + err.Error()
 		}
 	}
 	return res
+}
+
+// syncOnce 在独立统计分组下执行一次正式 sync，返回该次尝试的最终进度。
+func syncOnce(ctx context.Context, src, dst fs.Fs, onProgress func(Progress)) (Progress, error) {
+	group := newGroupName()
+	ctx = accounting.WithStatsGroup(ctx, group)
+	defer deleteGroup(group)
+	stats := accounting.Stats(ctx)
+	snapshot := func() Progress {
+		return Progress{
+			CheckedFiles:     stats.GetChecks(),
+			TransferredFiles: stats.GetTransfers(),
+			TransferredBytes: stats.GetBytes(),
+			Deletes:          stats.GetDeletes(),
+		}
+	}
+	stopProgress := startProgress(snapshot, onProgress)
+	err := syncFn(ctx, dst, src, false)
+	stopProgress()
+	return snapshot(), err
 }
 
 // plan 以 DryRun 在独立统计分组下预演一次 sync，返回计划删除数 D 与目标现有文件数 N。
