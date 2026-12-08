@@ -51,6 +51,56 @@ export interface Task {
 }
 export type TaskInput = Omit<Task, 'id'>
 
+export interface TaskStatus {
+  taskId: string
+  running: boolean
+  pending: boolean
+  nextRun: string | null
+  progress: null | { hashedFiles: number; hashedBytes: number; uploadedBytes: number; currentPath: string }
+  lastStatus: string
+  lastFinished: string | null
+}
+export interface Run {
+  id: string
+  taskId: string
+  repoId: string
+  status: string
+  startedAt: string
+  finishedAt: string | null
+  files: number
+  bytes: number
+  errorCount: number
+  message: string
+  failedPaths: string[]
+  snapshotId: string
+}
+export interface Snapshot {
+  id: string
+  source: string
+  startTime: string
+  endTime: string
+  files: number
+  bytes: number
+  partial: boolean
+}
+export interface DirEntry {
+  name: string
+  dir: boolean
+  size: number
+  modTime: string
+  mode: string
+}
+export interface LsResult {
+  entries: DirEntry[]
+  total: number
+}
+export interface RestoreResult {
+  ok: boolean
+  files: number
+  dirs: number
+  bytes: number
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -114,4 +164,20 @@ export const api = {
   updateTask: (id: string, t: TaskInput) => request<Task>('PUT', `/api/tasks/${id}`, t),
   deleteTask: (id: string) => request<void>('DELETE', `/api/tasks/${id}`),
   runTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/run`),
+
+  status: () => request<TaskStatus[]>('GET', '/api/status'),
+  listRuns: (limit: number, offset: number) => request<Run[]>('GET', `/api/runs?limit=${limit}&offset=${offset}`),
+  listSnapshots: (repoId: string) => request<Snapshot[]>('GET', `/api/repos/${repoId}/snapshots`),
+  lsSnapshot: (repoId: string, snap: string, path: string, offset: number, limit: number) =>
+    request<LsResult>(
+      'GET',
+      `/api/repos/${repoId}/snapshots/${snap}/ls?path=${encodeURIComponent(path)}&offset=${offset}&limit=${limit}`,
+    ),
+  restore: (repoId: string, snap: string, body: { path: string; destDir: string; overwrite: boolean }) =>
+    request<RestoreResult>('POST', `/api/repos/${repoId}/snapshots/${snap}/restore`, body),
 }
+
+export const fileUrl = (repoId: string, snap: string, path: string) =>
+  `/api/repos/${repoId}/snapshots/${snap}/file?path=${encodeURIComponent(path)}`
+export const zipUrl = (repoId: string, snap: string, path: string) =>
+  `/api/repos/${repoId}/snapshots/${snap}/zip?path=${encodeURIComponent(path)}`
