@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -291,42 +292,96 @@ func TestAPI_RepoRetentionWarning(t *testing.T) {
 	}
 }
 
-// 远端不可达（连接可建立但永不应答）时，仓库列表不能被 retentionWarning 拖住。
-func TestAPI_RepoListUnreachableFast(t *testing.T) {
-	e := newEnv(t)
+// hangEnv 建立 n 个仓库，再把它们的端点换成永不应答的 webdav 服务，并返回新 Server（缓存为空）的环境。
+// hits 统计该服务收到的请求数。
+func hangEnv(t *testing.T, n int) (e *testEnv, ep string, hits *atomic.Int64) {
+	t.Helper()
+	e = newEnv(t)
 	e.setup()
-	ep, _ := e.localEndpoint()
-	var ids []string
-	for _, sub := range []string{"a"} {
-		r, code := e.repo(ep, sub, "pw")
-		if code != 201 {
+	var eps []string
+	for i := 0; i < n; i++ {
+		id, _ := e.localEndpoint()
+		r, code := e.repo(id, "a", "pw")
+		if code != 201 || r.ID == "" {
 			t.Fatalf("create = %d", code)
 		}
-		ids = append(ids, r.ID)
+		eps = append(eps, id)
 	}
-	// 把端点换成一个永不应答的 webdav 服务（直接写 store，绕过 API 的位置修改限制）。
+	hits = new(atomic.Int64)
 	done := make(chan struct{})
-	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-done }))
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1); <-done }))
 	t.Cleanup(func() { close(done); hang.Close() })
-	if err := e.st.PutEndpoint(context.Background(), endpoint.Endpoint{ID: ep, Name: "dead", Kind: endpoint.KindWebDAV,
-		Path: "x", Params: map[string]string{"url": hang.URL, "user": "u"}, Secrets: map[string]string{"pass": "p"}}); err != nil {
-		t.Fatal(err)
+	for _, id := range eps { // 直接写 store，绕过 API 的位置修改限制
+		if err := e.st.PutEndpoint(context.Background(), endpoint.Endpoint{ID: id, Name: "dead", Kind: endpoint.KindWebDAV,
+			Path: "x", Params: map[string]string{"url": hang.URL, "user": "u"}, Secrets: map[string]string{"pass": "p"}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// 新建 Server，丢弃创建仓库时填充的保留策略缓存。
-	srv2 := httptest.NewServer(New(e.deps).Handler())
+	srv2 := httptest.NewServer(New(e.deps).Handler()) // 新 Server：丢弃创建仓库时填充的缓存
 	t.Cleanup(srv2.Close)
 	e.srv = srv2
 	e.call("POST", "/api/login", map[string]any{"password": "admin-pass-1"}, 200, nil)
+	return e, eps[0], hits
+}
+
+func (e *testEnv) listReposTimed(n int) time.Duration {
+	e.t.Helper()
+	start := time.Now()
+	var list []map[string]any
+	e.call("GET", "/api/repos", nil, 200, &list)
+	if len(list) != n {
+		e.t.Fatalf("list = %d repos, want %d", len(list), n)
+	}
+	return time.Since(start)
+}
+
+// 远端不可达（连接可建立但永不应答）时，仓库列表不能被 retentionWarning 拖住；多个仓库并行检查。
+func TestAPI_RepoListUnreachableFast(t *testing.T) {
+	e, _, _ := hangEnv(t, 2)
 	for i := 0; i < 2; i++ { // 第二次应命中失败缓存，同样要快
-		start := time.Now()
-		var list []map[string]any
-		e.call("GET", "/api/repos", nil, 200, &list)
-		if d := time.Since(start); d > 5*time.Second {
+		if d := e.listReposTimed(2); d > 5*time.Second {
 			t.Fatalf("GET /api/repos took %v, want < 5s", d)
 		}
-		if len(list) != len(ids) {
-			t.Fatalf("list = %d repos, want %d", len(list), len(ids))
-		}
+	}
+}
+
+// 失败缓存在端点变更后失效：下一次列出重新检查。
+func TestAPI_RetentionFailureClearedOnEndpointUpdate(t *testing.T) {
+	e, ep, hits := hangEnv(t, 1)
+	e.listReposTimed(1)
+	before := hits.Load()
+	if before == 0 {
+		t.Fatal("expected the unreachable server to be hit")
+	}
+	e.listReposTimed(1)
+	if hits.Load() != before {
+		t.Fatalf("second list should hit the failure cache, hits %d -> %d", before, hits.Load())
+	}
+	var cur map[string]any
+	e.call("GET", "/api/endpoints/"+ep, nil, 200, &cur)
+	cur["name"] = "renamed"
+	delete(cur, "id")
+	e.call("PUT", "/api/endpoints/"+ep, cur, 200, nil)
+	e.listReposTimed(1)
+	if hits.Load() == before {
+		t.Fatal("list after endpoint update should re-check the repo")
+	}
+}
+
+// 同一仓库同时只有一个检查在途：并发两次列出不会比一次多打远端。
+func TestAPI_RetentionCheckSingleFlight(t *testing.T) {
+	e, _, hits := hangEnv(t, 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.listReposTimed(1) }()
+	}
+	wg.Wait()
+	perCheck := hits.Load()
+	e2, _, hits2 := hangEnv(t, 1)
+	e2.listReposTimed(1)
+	if perCheck > hits2.Load() {
+		t.Fatalf("concurrent lists hit remote %d times, single list %d", perCheck, hits2.Load())
 	}
 }
 

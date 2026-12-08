@@ -131,6 +131,7 @@ func (s *Server) updateEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.clearRetentionFailures()
 	s.d.Runner.Reload()
 	writeJSON(w, 200, toEndpointDTO(got))
 }
@@ -140,6 +141,7 @@ func (s *Server) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.clearRetentionFailures()
 	s.d.Runner.Reload()
 	w.WriteHeader(http.StatusNoContent)
 }

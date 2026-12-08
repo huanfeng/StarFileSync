@@ -24,7 +24,7 @@ cleanup() {
     kill "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
   fi
-  [ -n "$HOOK_PID" ] && kill "$HOOK_PID" 2>/dev/null || true
+  if [ -n "$HOOK_PID" ]; then kill "$HOOK_PID" 2>/dev/null || true; wait "$HOOK_PID" 2>/dev/null || true; fi
   rm -rf "$TMP"
   [ $rc -ne 0 ] && echo "SMOKE FAILED (rc=$rc)" >&2
   exit $rc
@@ -175,7 +175,11 @@ HOOK_PORT=$((PORT + 1))
 : >"$TMP/hook.log"
 python3 "$TMP/hook.py" "$HOOK_BIND" "$HOOK_PORT" "$TMP/hook.log" &
 HOOK_PID=$!
-sleep 0.5
+for i in $(seq 1 50); do # 轮询接收端端口就绪
+  (exec 3<>"/dev/tcp/127.0.0.1/$HOOK_PORT") 2>/dev/null && break
+  sleep 0.1
+  [ "$i" = 50 ] && fail "Webhook 接收端未启动"
+done
 curl_j POST /api/notify/channels "{\"name\":\"hook\",\"kind\":\"webhook\",\"url\":\"http://$HOOK_HOST:$HOOK_PORT/hook\",\"mode\":\"every\",\"throttleMinutes\":0,\"digestAt\":\"\",\"notifyRecovery\":false,\"enabled\":true}" >/dev/null
 # 备份任务的源目录不存在 → 运行失败
 BAD=$(curl_j POST /api/tasks "{\"name\":\"bad\",\"sourcePath\":\"$SRC_PATH/no-such-dir\",\"targetRepoIds\":[\"$REPO\"],\"schedule\":{\"kind\":\"manual\"},\"excludes\":[],\"retention\":null,\"enabled\":true}" | jget 'd["id"]')

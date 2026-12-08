@@ -17,6 +17,12 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 )
 
+func init() {
+	// obscure 包的 cryptBlock 是包级变量、无锁懒初始化；并发首次调用会触发数据竞争。
+	// 在任何 NewFs 之前预热一次，之后只读。
+	_ = obscure.MustObscure("x")
+}
+
 // newFsHook 仅供测试捕获传给 rclone 的配置。
 var newFsHook func(name, root string, m configmap.Simple)
 
