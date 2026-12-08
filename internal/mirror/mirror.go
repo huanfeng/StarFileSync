@@ -43,7 +43,7 @@ const (
 
 // Options 控制一次镜像。
 type Options struct {
-	Excludes       []string // rclone 过滤规则（exclude glob）
+	Excludes       []string // gitignore 风格排除规则（同备份），内部翻译为 rclone 过滤规则
 	DeleteMinFiles int      // 计划删除数须 > 此值才可能触发防护
 	DeleteRatio    float64  // 且 > DeleteRatio × 目标现有文件数
 	TrashDays      int      // >0 时启用回收站并按天数清理；0 关闭
@@ -219,13 +219,13 @@ func countObjects(ctx context.Context, f fs.Fs) (int64, error) {
 	return n, err
 }
 
-// withFilter 构造独立的过滤器：用户排除规则 + 回收站目录。
+// withFilter 构造独立的过滤器：用户排除规则（gitignore 风格，经 gitignoreToRclone 翻译）+ 回收站目录。
 func withFilter(ctx context.Context, excludes []string) (context.Context, error) {
 	fi, err := filter.NewFilter(nil)
 	if err != nil {
 		return nil, fmt.Errorf("构造过滤器: %w", err)
 	}
-	for _, ex := range append(append([]string{}, excludes...), "/"+TrashDir+"/**") {
+	for _, ex := range append(gitignoreToRclone(excludes), "/"+TrashDir+"/**") {
 		if err := fi.Add(false, ex); err != nil {
 			return nil, fmt.Errorf("排除规则 %q 无效: %w", ex, err)
 		}
