@@ -29,6 +29,7 @@ type authState struct {
 	mu        sync.Mutex
 	sessions  map[string]time.Time
 	failures  int
+	inFlight  int // 已预占名额、尚未出结果的登录尝试
 	lockUntil time.Time
 	setupMu   sync.Mutex
 }
@@ -72,16 +73,29 @@ func (a *authState) drop(tok string) {
 	a.mu.Unlock()
 }
 
-// locked 报告登录是否处于锁定期。
-func (a *authState) locked() bool {
+// tryBegin 在 bcrypt 之前原子地预占一次尝试名额：锁定期内，或已记录失败数加在途尝试数达到上限时返回 false。
+// 这样并发请求最多只有 maxFailures 次猜测机会。成功预占后必须调用 fail 或 succeed 之一释放名额。
+func (a *authState) tryBegin() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.now().Before(a.lockUntil)
+	if a.now().Before(a.lockUntil) || a.failures+a.inFlight >= maxFailures {
+		return false
+	}
+	a.inFlight++
+	return true
+}
+
+// release 释放未产生结果（既非失败也非成功）的预占名额。
+func (a *authState) release() {
+	a.mu.Lock()
+	a.inFlight--
+	a.mu.Unlock()
 }
 
 func (a *authState) fail() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.inFlight--
 	a.failures++
 	if a.failures >= maxFailures {
 		a.lockUntil = a.now().Add(lockDuration)
@@ -91,6 +105,7 @@ func (a *authState) fail() {
 
 func (a *authState) succeed() {
 	a.mu.Lock()
+	a.inFlight--
 	a.failures = 0
 	a.mu.Unlock()
 }
@@ -169,13 +184,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if s.auth.locked() {
+	if !s.auth.tryBegin() {
 		w.Header().Set("Retry-After", "30")
 		writeError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	hash, err := s.adminHash(r)
 	if err != nil {
+		s.auth.release()
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "setup required")
 			return

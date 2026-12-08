@@ -426,6 +426,56 @@ func TestAPI_RecoveryInfoRemoteKinds(t *testing.T) {
 	}
 }
 
+func TestAPI_LoginConcurrentAttemptsCapped(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	e.call("POST", "/api/logout", nil, 204, nil)
+	const n = 20
+	codes := make(chan int, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			code, _, _ := e.do("POST", "/api/login", map[string]any{"password": "bad"})
+			codes <- code
+		}()
+	}
+	var c401, c429 int
+	for i := 0; i < n; i++ {
+		switch c := <-codes; c {
+		case 401:
+			c401++
+		case 429:
+			c429++
+		default:
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if c401 > maxFailures || c401+c429 != n {
+		t.Fatalf("401=%d 429=%d, want at most %d 401", c401, c429, maxFailures)
+	}
+}
+
+func TestAPI_RecoveryStripsUserinfo(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ctx := context.Background()
+	e.st.PutEndpoint(ctx, endpoint.Endpoint{ID: "dav", Name: "dav", Kind: endpoint.KindWebDAV, Path: "b",
+		Params: map[string]string{"url": "https://user:UserinfoPw@host/dav", "user": "u"}})
+	e.st.PutEndpoint(ctx, endpoint.Endpoint{ID: "s3a", Name: "s3a", Kind: endpoint.KindS3, Path: "bkt",
+		Params: map[string]string{"endpoint": "https://ak:UserinfoPw@minio:9000"}})
+	e.st.PutEndpoint(ctx, endpoint.Endpoint{ID: "s3b", Name: "s3b", Kind: endpoint.KindS3, Path: "bkt",
+		Params: map[string]string{"endpoint": "ak:UserinfoPw@minio:9000"}})
+	for _, ep := range []string{"dav", "s3a", "s3b"} {
+		e.st.PutRepo(ctx, store.Repo{ID: "r" + ep, Name: ep, EndpointID: ep, Password: "x"})
+		code, b, _ := e.do("GET", "/api/repos/r"+ep+"/recovery", nil)
+		if code != 200 || strings.Contains(string(b), "UserinfoPw") {
+			t.Fatalf("%s = %d:\n%s", ep, code, b)
+		}
+		if ep == "dav" && !strings.Contains(string(b), "--url https://host/dav/b") {
+			t.Fatalf("dav url wrong:\n%s", b)
+		}
+	}
+}
+
 func TestAPI_LoginBruteForceDelay(t *testing.T) {
 	e := newEnv(t)
 	e.setup()

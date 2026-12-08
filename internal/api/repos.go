@@ -150,7 +150,11 @@ func recoveryText(rp store.Repo, e endpoint.Endpoint) (string, error) {
 	}
 	fmt.Fprintf(&b, "路径: %s\n", e.Path)
 	for _, k := range sortedKeys(e.Params) {
-		fmt.Fprintf(&b, "参数 %s: %s\n", k, e.Params[k])
+		v := e.Params[k]
+		if k == "url" || k == "endpoint" || k == "host" { // 仅地址类参数可能内嵌凭据；user 等不处理
+			v = stripUserinfo(v)
+		}
+		fmt.Fprintf(&b, "参数 %s: %s\n", k, v)
 	}
 	b.WriteString("\n仓库密码、访问密钥等敏感信息不在此导出，请从你的密码管理处取回，替换下面命令中的 <…> 占位符。\n")
 	b.WriteString("使用官方 kopia 命令行即可直接打开此仓库:\n\n")
@@ -181,7 +185,12 @@ func recoveryText(rp store.Repo, e endpoint.Endpoint) (string, error) {
 		}
 		b.WriteString(" --access-key <ACCESS_KEY> --secret-access-key <SECRET_KEY> --password <PASSWORD>\n")
 	case endpoint.KindWebDAV:
-		base := strings.TrimRight(e.Params["url"], "/")
+		u, err := url.Parse(e.Params["url"])
+		if err != nil {
+			return "", fmt.Errorf("invalid webdav url: %w", err)
+		}
+		u.User = nil // 去掉 URL 中内嵌的用户名/密码
+		base := strings.TrimRight(u.String(), "/")
 		full := strings.Trim(path.Join(e.Path, rp.SubPath), "/")
 		if full != "" {
 			base += "/" + full
@@ -210,6 +219,9 @@ func s3Host(raw string) (host string, noTLS bool, err error) {
 	}
 	if !strings.Contains(raw, "://") {
 		h, _, _ := strings.Cut(raw, "/")
+		if i := strings.LastIndex(h, "@"); i >= 0 { // 去掉内嵌凭据
+			h = h[i+1:]
+		}
 		return h, false, nil
 	}
 	u, err := url.Parse(raw)
@@ -223,6 +235,7 @@ func s3Host(raw string) (host string, noTLS bool, err error) {
 	default:
 		return "", false, fmt.Errorf("invalid s3 endpoint %q: unsupported scheme %q", raw, u.Scheme)
 	}
+	u.User = nil
 	if u.Host == "" {
 		return "", false, fmt.Errorf("invalid s3 endpoint %q: missing host", raw)
 	}
@@ -241,4 +254,23 @@ func sortedKeys(m map[string]string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// stripUserinfo 去掉参数值中可能内嵌的 user:pass@ 凭据。
+func stripUserinfo(v string) string {
+	if strings.Contains(v, "://") {
+		if u, err := url.Parse(v); err == nil {
+			u.User = nil
+			return u.String()
+		}
+		return "<invalid>"
+	}
+	head, rest, hasPath := strings.Cut(v, "/")
+	if i := strings.LastIndex(head, "@"); i >= 0 {
+		head = head[i+1:]
+	}
+	if hasPath {
+		return head + "/" + rest
+	}
+	return head
 }
