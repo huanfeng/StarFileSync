@@ -198,8 +198,13 @@ func TestBackup_Incremental(t *testing.T) {
 		t.Fatalf("run1: %q %v", res.Status, res.Err)
 	}
 	writeFile(t, filepath.Join(src, "c.txt"), "changed content")
-	if res := Run(context.Background(), m, task(src), testRepo, nil); res.Status != "success" {
+	res := Run(context.Background(), m, task(src), testRepo, nil)
+	if res.Status != "success" {
 		t.Fatalf("run2: %q %v", res.Status, res.Err)
+	}
+	// 增量运行的统计必须是快照中的文件总数，而不只是本次新哈希的文件（裁定 R10）。
+	if res.Files != 3 || res.Bytes != 3+4+15 {
+		t.Errorf("run2 Files/Bytes = %d/%d, want 3/22", res.Files, res.Bytes)
 	}
 	mans := listSnapshots(t, m, src)
 	if len(mans) != 2 {

@@ -160,9 +160,15 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 	res := Result{
 		Status:     StatusSuccess,
 		SnapshotID: string(id),
-		Files:      int64(man.Stats.TotalFileCount),
-		Bytes:      man.Stats.TotalFileSize,
 		ErrorCount: int64(man.Stats.ErrorCount) + int64(man.Stats.IgnoredErrorCount),
+	}
+	// 文件数/字节数取根目录汇总：manifest.Stats 在增量运行时不计入命中缓存的文件（裁定 R10）。
+	if man.RootEntry != nil && man.RootEntry.DirSummary != nil {
+		res.Files = man.RootEntry.DirSummary.TotalFileCount
+		res.Bytes = man.RootEntry.DirSummary.TotalFileSize
+	} else {
+		res.Files = int64(man.Stats.TotalFileCount)
+		res.Bytes = man.Stats.TotalFileSize
 	}
 	if res.ErrorCount > 0 {
 		res.Status = StatusPartial
