@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -375,5 +376,49 @@ func TestBackup_ResumesAfterCancel(t *testing.T) {
 	}
 	if got, want := h.Sum(nil), sha256.Sum256(buf); !bytes.Equal(got, want[:]) {
 		t.Errorf("big.bin sha256 = %x, want %x", got, want)
+	}
+}
+
+// 上传期间按哈希文件数中途 Flush（限制内存中的内容索引），快照与内容不受影响。
+func TestBackup_PeriodicFlush(t *testing.T) {
+	oldEvery, oldHook := flushEveryFiles, periodicFlushHook
+	t.Cleanup(func() { flushEveryFiles, periodicFlushHook = oldEvery, oldHook })
+	flushEveryFiles = 5
+	var flushes, failures atomic.Int64
+	periodicFlushHook = func(err error) {
+		flushes.Add(1)
+		if err != nil {
+			failures.Add(1)
+		}
+	}
+
+	m := newManager(t)
+	src := t.TempDir()
+	const n = 40
+	for i := range n {
+		writeFile(t, filepath.Join(src, "d", strconv.Itoa(i)+".txt"), strings.Repeat("x", i+1))
+	}
+	res := Run(context.Background(), m, task(src), testRepo, nil)
+	if res.Status != StatusSuccess {
+		t.Fatalf("Run: %q %v", res.Status, res.Err)
+	}
+	if flushes.Load() == 0 {
+		t.Error("no periodic flush happened")
+	}
+	if failures.Load() != 0 {
+		t.Errorf("periodic flush failed %d times", failures.Load())
+	}
+	mans := listSnapshots(t, m, src)
+	if len(mans) != 1 {
+		t.Fatalf("snapshots = %d, want 1", len(mans))
+	}
+	files := snapshotFiles(t, openRepo(t, m), mans[0])
+	if len(files) != n {
+		t.Fatalf("snapshot files = %d, want %d", len(files), n)
+	}
+	for i := range n {
+		if got := files["d/"+strconv.Itoa(i)+".txt"]; got != int64(i+1) {
+			t.Errorf("d/%d.txt size = %d, want %d", i, got, i+1)
+		}
 	}
 }

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -41,7 +43,28 @@ const (
 	maxFailedPaths = 200
 	// progressInterval 是 onProgress 两次调用之间的最小间隔（最后一次调用不受限）。
 	progressInterval = 250 * time.Millisecond
+	// maxParallelUploads 是上传器并行读取/哈希文件数的上限。kopia 缺省取 NumCPU，
+	// 每个并发写入者各持有 zstd 编码器与 pack 缓冲，多核机器上内存随核数膨胀（见 docs/perf-baseline.md）。
+	maxParallelUploads = 8
 )
+
+// flushEveryFiles 是上传期间两次中途 Flush 之间新哈希的文件数。Flush 把内存中的内容索引
+// （index.Builder，随写入内容数增长）写成索引 blob，限制百万文件首备的堆占用。变量供测试调小。
+var flushEveryFiles int64 = 100_000
+
+// benchParallelOverride 大于 0 时覆盖上传并行度（仅性能基线分项对比使用）。
+var benchParallelOverride int
+
+// parallelUploads 返回上传器并行度：min(NumCPU, maxParallelUploads)。
+func parallelUploads() int {
+	if benchParallelOverride > 0 {
+		return benchParallelOverride
+	}
+	return min(runtime.NumCPU(), maxParallelUploads)
+}
+
+// periodicFlushHook 非 nil 时在每次中途 Flush 后调用（仅测试使用）。
+var periodicFlushHook func(error)
 
 // ErrSourceEmpty 表示源目录存在但没有任何条目。空源多半是挂载点失效，不应生成空快照。
 var ErrSourceEmpty = errors.New("source is empty")
@@ -143,10 +166,13 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 
 	u := upload.NewUploader(w)
 	u.Progress = pr
+	u.ParallelUploads = parallelUploads()
 	stop := context.AfterFunc(ctx, u.Cancel)
 	defer stop()
 
+	stopFlusher := startPeriodicFlush(wctx, w, pr.flushCh)
 	man, err := u.Upload(wctx, entry, tree, si, previous...)
+	stopFlusher()
 	if err != nil {
 		if u.IsCanceled() {
 			return canceled(ctx, err)
@@ -185,6 +211,37 @@ func snapshotSource(ctx, wctx context.Context, w repo.RepositoryWriter, src stri
 		}
 	}
 	return res
+}
+
+// startPeriodicFlush 启动一个 goroutine：每收到一次 trigger 就 Flush 写会话。返回的函数停止它并等待退出，
+// 必须在 Upload 返回后、保存快照前调用。
+//
+// 与上传并发 Flush 是安全的：kopia 的检查点（upload.go checkpointRoot）也在上传期间调用 repo.Flush。
+// Flush 失败只记日志：已上传的内容仍在内存索引里，会话结束时的 Flush 会再试，失败则整次运行失败。
+func startPeriodicFlush(ctx context.Context, w repo.RepositoryWriter, trigger <-chan struct{}) (stop func()) {
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		for {
+			select {
+			case <-done:
+				return
+			case <-trigger:
+				err := w.Flush(ctx)
+				if err != nil {
+					slog.Warn("backup: periodic flush", "err", err)
+				}
+				if periodicFlushHook != nil {
+					periodicFlushHook(err)
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-exited
+	}
 }
 
 // policyTree 读取仓库中适用于 si 的策略树，并把任务排除规则追加到源目录级策略的 IgnoreRules。
@@ -269,6 +326,9 @@ type progressAdapter struct {
 	uploadedBytes atomic.Int64
 	currentPath   atomic.Pointer[string]
 
+	// flushCh 在每新哈希 flushEveryFiles 个文件时收到一个信号（不阻塞，已有未处理信号时丢弃）。
+	flushCh chan struct{}
+
 	mu       sync.Mutex // 串行化 onProgress 调用，并保护以下字段
 	lastEmit time.Time
 	failed   []string
@@ -277,7 +337,7 @@ type progressAdapter struct {
 var _ upload.Progress = (*progressAdapter)(nil)
 
 func newProgressAdapter(onProgress func(Progress)) *progressAdapter {
-	return &progressAdapter{onProgress: onProgress}
+	return &progressAdapter{onProgress: onProgress, flushCh: make(chan struct{}, 1)}
 }
 
 // emit 调用 onProgress；force 为 false 时距上次调用不足 progressInterval 则跳过。
@@ -324,7 +384,12 @@ func (p *progressAdapter) HashingFile(fname string) {
 }
 
 func (p *progressAdapter) FinishedHashingFile(_ string, _ int64) {
-	p.hashedFiles.Add(1)
+	if n := p.hashedFiles.Add(1); flushEveryFiles > 0 && n%flushEveryFiles == 0 {
+		select {
+		case p.flushCh <- struct{}{}:
+		default:
+		}
+	}
 	p.emit(false)
 }
 

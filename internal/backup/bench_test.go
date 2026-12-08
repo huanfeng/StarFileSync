@@ -91,6 +91,29 @@ func vmHWM() string {
 }
 
 func TestPerfBaseline(t *testing.T) {
+	// 与 cmd/wfs/main.go 一致：未设置 GOMEMLIMIT 时软内存上限 768 MiB。
+	if os.Getenv("GOMEMLIMIT") == "" && os.Getenv("WFS_BENCH_NO_MEMLIMIT") == "" {
+		prev := debug.SetMemoryLimit(768 << 20)
+		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
+	}
+	if v := os.Getenv("WFS_BENCH_PARALLEL"); v != "" { // 仅用于分项对比
+		x, err := strconv.Atoi(v)
+		if err != nil {
+			t.Fatalf("WFS_BENCH_PARALLEL 非法: %q", v)
+		}
+		old := benchParallelOverride
+		benchParallelOverride = x
+		t.Cleanup(func() { benchParallelOverride = old })
+	}
+	if v := os.Getenv("WFS_BENCH_FLUSH_EVERY"); v != "" { // 仅用于分项对比；0 表示不中途 Flush
+		x, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			t.Fatalf("WFS_BENCH_FLUSH_EVERY 非法: %q", v)
+		}
+		old := flushEveryFiles
+		flushEveryFiles = x
+		t.Cleanup(func() { flushEveryFiles = old })
+	}
 	n := benchFiles(t)
 	src := t.TempDir()
 	for d := 0; d < 1000; d++ {
@@ -173,7 +196,8 @@ func TestPerfBaseline(t *testing.T) {
 		return p
 	}
 
-	t.Logf("GOMAXPROCS=%d NumCPU=%d kopia 并行文件读取=policy 默认(runtime.NumCPU)=%d", runtime.GOMAXPROCS(0), runtime.NumCPU(), runtime.NumCPU())
+	t.Logf("GOMAXPROCS=%d NumCPU=%d 上传并行度=%d 中途 Flush 间隔=%d 文件 内存上限=%d MiB",
+		runtime.GOMAXPROCS(0), runtime.NumCPU(), parallelUploads(), flushEveryFiles, debug.SetMemoryLimit(-1)>>20)
 	first := measure("首次备份", true)
 	rescan := measure("无变化重扫", false)
 
