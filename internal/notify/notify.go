@@ -33,6 +33,8 @@ func DefaultSenders() map[string]Sender {
 const (
 	queueCap      = 100
 	digestMaxRows = 50
+	// digestBufferCap 是每个渠道 digest 缓冲的上限，超出的只计数不保存。
+	digestBufferCap = 200
 )
 
 type job struct {
@@ -63,7 +65,8 @@ type Notifier struct {
 	workers    map[string]*worker
 	throttle   map[string]*throttleState
 	digest     map[string][]digestEntry
-	digestDone map[string]string // 渠道 ID -> 已汇总的日期+时刻，防同一分钟重复
+	digestDone map[string]string // 渠道 ID -> 已汇总的日期（2006-01-02），每天最多一次
+	digestDrop map[string]int    // 渠道 ID -> 缓冲已满而丢弃的条数
 	wg         sync.WaitGroup
 }
 
@@ -74,6 +77,7 @@ func New(st *store.Store, senders map[string]Sender, now func() time.Time) *Noti
 		throttle:   map[string]*throttleState{},
 		digest:     map[string][]digestEntry{},
 		digestDone: map[string]string{},
+		digestDrop: map[string]int{},
 	}
 }
 
@@ -144,6 +148,11 @@ func (n *Notifier) dispatch(ch store.NotifyChannel, ev runner.Event, recovery bo
 	switch {
 	case ch.Mode == "digest":
 		n.mu.Lock()
+		if len(n.digest[ch.ID]) >= digestBufferCap {
+			n.digestDrop[ch.ID]++
+			n.mu.Unlock()
+			return
+		}
 		n.digest[ch.ID] = append(n.digest[ch.ID], digestEntry{line: fmt.Sprintf("- 任务「%s」→ 目标「%s」%s（%s）",
 			ev.Task.Name, ev.TargetName, statusWord[ev.Run.Status], now.Format("01-02 15:04"))})
 		n.mu.Unlock()
@@ -216,7 +225,9 @@ func (n *Notifier) buildMessage(ev runner.Event, recovery bool) Message {
 	return Message{Title: title, Text: text, Payload: payload}
 }
 
-// tick 检查 digest 渠道是否到了汇总时刻。
+// tick 检查 digest 渠道是否需要汇总：当天已过 DigestAt 且今天还没汇总过就发，
+// 因此错过整点（进程晚于 DigestAt 启动、休眠等）也会补发。
+// 今天的汇总机会无论缓冲是否为空都算用掉，之后到来的事件进入次日汇总。
 func (n *Notifier) tick(now time.Time) {
 	chs, err := n.st.ListNotifyChannels(n.context())
 	if err != nil {
@@ -224,39 +235,44 @@ func (n *Notifier) tick(now time.Time) {
 		return
 	}
 	hhmm := now.Format("15:04")
-	stamp := now.Format("2006-01-02 15:04")
+	today := now.Format("2006-01-02")
 	for _, ch := range chs {
-		if !ch.Enabled || ch.Mode != "digest" || ch.DigestAt != hhmm {
+		if !ch.Enabled || ch.Mode != "digest" || hhmm < ch.DigestAt {
 			continue
 		}
 		n.mu.Lock()
-		if n.digestDone[ch.ID] == stamp {
+		if n.digestDone[ch.ID] == today {
 			n.mu.Unlock()
 			continue
 		}
-		n.digestDone[ch.ID] = stamp
+		n.digestDone[ch.ID] = today
 		entries := n.digest[ch.ID]
+		dropped := n.digestDrop[ch.ID]
 		delete(n.digest, ch.ID)
+		delete(n.digestDrop, ch.ID)
 		node := n.nodeName
 		n.mu.Unlock()
-		if len(entries) == 0 {
+		total := len(entries) + dropped
+		if total == 0 {
 			continue
 		}
 		var lines []string
 		for i, e := range entries {
 			if i >= digestMaxRows {
-				lines = append(lines, fmt.Sprintf("…另有 %d 条", len(entries)-digestMaxRows))
 				break
 			}
 			lines = append(lines, e.line)
+		}
+		if total > len(lines) {
+			lines = append(lines, fmt.Sprintf("…另有 %d 条", total-len(lines)))
 		}
 		text := strings.Join(lines, "\n")
 		if node != "" {
 			text += "\n节点：" + node
 		}
-		title := fmt.Sprintf("[wind-filesync] 每日汇总（%d 条）", len(entries))
+		title := fmt.Sprintf("[wind-filesync] 每日汇总（%d 条）", total)
 		n.enqueue(ch, Message{Title: title, Text: text, Payload: map[string]any{
-			"event": "digest", "message": text, "count": len(entries),
+			"event": "digest", "message": text, "count": total,
 		}})
 	}
 }

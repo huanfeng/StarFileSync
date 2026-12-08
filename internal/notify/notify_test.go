@@ -200,3 +200,56 @@ func TestNotify_SlowChannelDoesNotBlock(t *testing.T) {
 		t.Fatal("被慢渠道拖住")
 	}
 }
+
+// 错过 DigestAt 整点（如进程晚启动）也要补发，且当天只发一次。
+func TestNotify_DigestCatchUp(t *testing.T) {
+	n, fs, clk := setup(t, store.NotifyChannel{ID: "c1", Name: "c1", Mode: "digest", DigestAt: "09:00"})
+	n.Handle(ev("failed", ""))
+	clk.add(2*time.Hour + 30*time.Minute) // 10:30，已过 09:00
+	n.tick(clk.now())
+	waitN(t, fs, 1)
+	n.tick(clk.now())
+	clk.add(time.Hour)
+	n.tick(clk.now())
+	settle()
+	if len(fs.texts()) != 1 {
+		t.Fatalf("当天应只发一次，got %d", len(fs.texts()))
+	}
+	// 次日 08:00 未到点不发；已过点后有新事件才发。
+	clk.add(21 * time.Hour) // 次日 08:30
+	n.Handle(ev("failed", ""))
+	n.tick(clk.now())
+	settle()
+	if len(fs.texts()) != 1 {
+		t.Fatal("次日未到 DigestAt 不应发送")
+	}
+	clk.add(time.Hour) // 09:30
+	n.tick(clk.now())
+	waitN(t, fs, 2)
+}
+
+func TestNotify_DigestBufferCap(t *testing.T) {
+	n, fs, clk := setup(t, store.NotifyChannel{ID: "c1", Name: "c1", Mode: "digest", DigestAt: "09:00"})
+	for i := 0; i < 250; i++ {
+		n.Handle(ev("failed", ""))
+	}
+	n.mu.Lock()
+	buffered := len(n.digest["c1"])
+	n.mu.Unlock()
+	if buffered != digestBufferCap {
+		t.Fatalf("buffered=%d want %d", buffered, digestBufferCap)
+	}
+	clk.add(time.Hour)
+	n.tick(clk.now())
+	waitN(t, fs, 1)
+	got := fs.texts()[0]
+	if !strings.Contains(got, "另有 200 条") {
+		t.Fatalf("text=%q 应含「另有 200 条」", got)
+	}
+	fs.mu.Lock()
+	title := fs.got[0].Title
+	fs.mu.Unlock()
+	if !strings.Contains(title, "250 条") {
+		t.Fatalf("title=%q", title)
+	}
+}
