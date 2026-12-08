@@ -16,6 +16,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/mirror"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/wind-filesync/internal/watch"
 )
 
 // fakeClock 是可手动推进的时钟。
@@ -1013,4 +1014,26 @@ func TestRunner_WatchDegradedPolls(t *testing.T) {
 	r.watchDegraded("t1", e, true) // 模拟监听上报退化
 	waitFor(t, "degraded flag", func() bool { s, _ := statusOf(r, "t1"); return s.WatchDegraded })
 	waitFor(t, "periodic runs", func() bool { return finishedRuns(t, st, "t1") >= 3 })
+}
+
+// watch.New 启动失败（如 inotify 上限）时标记 watchDegraded 并改为定期扫描。
+func TestRunner_WatchStartFailureDegrades(t *testing.T) {
+	shortWatch(t)
+	old, oldNew := degradedInterval, newWatcher
+	degradedInterval = 100 * time.Millisecond
+	newWatcher = func(string, []string, time.Duration, func(), func(bool)) (*watch.Watcher, error) {
+		return nil, errors.New("inotify: too many open files")
+	}
+	t.Cleanup(func() { degradedInterval, newWatcher = old, oldNew })
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", SourcePath: t.TempDir(), TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+	waitFor(t, "degraded flag", func() bool { s, _ := statusOf(r, "t1"); return s.WatchDegraded })
+	waitFor(t, "periodic runs", func() bool { return finishedRuns(t, st, "t1") >= 3 })
+
+	// 关闭监听后标记清除。
+	putTask(t, st, store.Task{ID: "t1", SourcePath: t.TempDir(), TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: false})
+	r.Reload()
+	waitFor(t, "flag cleared", func() bool { s, _ := statusOf(r, "t1"); return !s.WatchDegraded })
 }

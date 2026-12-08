@@ -46,6 +46,8 @@ var (
 	watchDebounceDur = watchDebounce
 	// degradedInterval 是监听退化后定期触发的间隔。
 	degradedInterval = 10 * time.Minute
+	// newWatcher 是 watch.New 的注入点（测试用）。
+	newWatcher = watch.New
 )
 
 // 运行记录的目标类型（store.Run.TargetKind / Event.TargetKind）。
@@ -470,15 +472,19 @@ func (r *Runner) syncWatchersLocked(tasks []store.Task) {
 func (r *Runner) startWatchLocked(id string, t store.Task) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	e := &watchEntry{path: t.SourcePath, excludes: strings.Join(t.Excludes, "\n"), ctx: ctx, cancel: cancel}
-	w, err := watch.New(t.SourcePath, t.Excludes, watchDebounceDur,
+	w, err := newWatcher(t.SourcePath, t.Excludes, watchDebounceDur,
 		func() { r.Trigger(id) },
 		func(degraded bool) { r.watchDegraded(id, e, degraded) })
+	r.watchers[id] = e
 	if err != nil {
-		cancel()
-		slog.Warn("runner: start watch", "task", id, "path", t.SourcePath, "err", err)
+		// 启动失败（如 inotify 上限）与运行中退化同样处理：标记 watchDegraded 并改为定期扫描。
+		// 条目保留在 watchers 中，配置不变时 Reload 不会反复重试；配置变化时 cancel 会停掉扫描。
+		slog.Warn("runner: start watch failed, falling back to periodic scan", "task", id, "path", t.SourcePath, "err", err)
+		r.stateLocked(id).watchDegraded = true
+		r.wg.Add(1)
+		go r.pollDegraded(ctx, id)
 		return
 	}
-	r.watchers[id] = e
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
