@@ -89,3 +89,21 @@ func TestIntegration_Backends(t *testing.T) {
 		})
 	}
 }
+
+// 端点路径尚未创建：探测应成功并带提示；路径不会因探测而被创建。
+func TestIntegration_ProbeMissingDir(t *testing.T) {
+	for k, e := range itEndpoints(t) {
+		t.Run(k, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			e.Path += "-missing-" + time.Now().Format("150405")
+			note, err := Probe(ctx, e)
+			if err != nil {
+				t.Fatalf("Probe: %v", err)
+			}
+			if note == "" {
+				t.Fatal("期望带「目录尚不存在」提示")
+			}
+		})
+	}
+}
