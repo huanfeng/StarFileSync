@@ -561,8 +561,8 @@ func TestMirror_NoRetryWhenCanceled(t *testing.T) {
 	}
 }
 
-// 重试沿用同一个 MaxDelete 上限（纵深防御不因重试而放宽）。
-func TestMirror_RetryKeepsMaxDelete(t *testing.T) {
+// 重试不能让删除总数超过防护上限：已删的计入累计，后续尝试的 MaxDelete 相应减少。
+func TestMirror_RetryMaxDeleteIsCumulative(t *testing.T) {
 	f := newFixture(t)
 	writeFile(t, f.srcDir, "keep.txt", "k")
 	writeN(t, f.dstDir, 5)
@@ -571,7 +571,11 @@ func TestMirror_RetryKeepsMaxDelete(t *testing.T) {
 	retryDelay = 0
 	syncFn = func(ctx context.Context, fdst, fsrc fs.Fs, d bool) error {
 		limits = append(limits, fs.GetConfig(ctx).MaxDelete)
-		if len(limits) < 3 {
+		if len(limits) == 1 {
+			// 第 1 次只允许删 2 个，然后以瞬时错误失败。
+			c, ci := fs.AddConfig(ctx)
+			ci.MaxDelete = 2
+			_ = oldFn(c, fdst, fsrc, d)
 			return errors.New("{Operation Failed}")
 		}
 		return oldFn(ctx, fdst, fsrc, d)
@@ -581,8 +585,40 @@ func TestMirror_RetryKeepsMaxDelete(t *testing.T) {
 	if res.Status != StatusSuccess {
 		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
 	}
-	// 注意：plan 的预演也走 rsync.Sync 而非 syncFn，所以这里只记录正式运行。
-	if len(limits) != 3 || limits[0] != 50 || limits[1] != 50 || limits[2] != 50 {
-		t.Fatalf("limits=%v want [50 50 50]", limits)
+	if len(limits) != 2 || limits[0] != 50 || limits[1] != 48 {
+		t.Fatalf("limits=%v want [50 48]", limits)
+	}
+	if res.Deleted != 5 {
+		t.Errorf("Deleted=%d want 5（跨尝试累计）", res.Deleted)
+	}
+}
+
+// 删除额度用尽后失败不再重试。
+func TestMirror_NoRetryWhenDeleteBudgetExhausted(t *testing.T) {
+	f := newFixture(t)
+	f.options.DeleteMinFiles = 2
+	writeFile(t, f.srcDir, "keep.txt", "k")
+	writeN(t, f.dstDir, 2)
+	oldFn, oldDelay := syncFn, retryDelay
+	retryDelay = 0
+	calls := 0
+	syncFn = func(ctx context.Context, fdst, fsrc fs.Fs, d bool) error {
+		calls++
+		_ = oldFn(ctx, fdst, fsrc, d) // 删掉 2 个，用尽额度
+		return errors.New("{Operation Failed}")
+	}
+	t.Cleanup(func() { syncFn, retryDelay = oldFn, oldDelay })
+	res := f.run()
+	if res.Status != StatusFailed || calls != 1 {
+		t.Fatalf("status=%q calls=%d", res.Status, calls)
+	}
+}
+
+func TestMirror_NoRetryOnNoRetryError(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "a.txt", "A")
+	calls := stubSync(t, 100, fserrors.NoRetryError(errors.New("nope")))
+	if res := f.run(); res.Status != StatusFailed || *calls != 1 {
+		t.Fatalf("status=%q calls=%d", res.Status, *calls)
 	}
 }

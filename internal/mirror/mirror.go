@@ -164,13 +164,34 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	ci.FixCase = true
 
 	// 整体重试（等价 rclone CLI 的 --retries 3）：真实 NAS 的 SMB 并发删除偶发
-	// {Operation Failed}，再跑一次即成功。每次重试沿用同一个 ctx（同一 MaxDelete 上限，
-	// 不会绕过删除防护），换新的统计分组；Result 的统计只取最后一次尝试。
-	// 取消与致命错误（含 --max-delete 超限）不重试。
-	var p Progress
+	// {Operation Failed}，再跑一次即成功。rclone 的 max-delete 按统计分组计数，而每次尝试
+	// 用新分组，所以这里累计已删数，每次尝试的 MaxDelete = 上限 - 累计已删，三次合计
+	// 不会超过防护上限；额度用尽（<=0）后失败不再重试。
+	// 取消、致命错误（含 --max-delete 超限）与 NoRetry 错误不重试。
+	// Result 的 Transferred/Deleted/Bytes 跨尝试累计（这些改动确实发生了），Checks 取最后一次。
+	var total, p Progress
 	for attempt := 1; ; attempt++ {
-		p, err = syncOnce(rctx, src, dst, onProgress)
-		if err == nil || ctx.Err() != nil || fserrors.IsFatalError(err) || attempt >= syncAttempts {
+		actx := rctx
+		if maxDelete >= 0 {
+			var aci *fs.ConfigInfo
+			actx, aci = fs.AddConfig(rctx)
+			aci.MaxDelete = max(maxDelete-total.Deletes, 0)
+		}
+		base := total
+		cb := onProgress
+		if onProgress != nil {
+			cb = func(q Progress) {
+				onProgress(Progress{CheckedFiles: q.CheckedFiles, TransferredFiles: base.TransferredFiles + q.TransferredFiles,
+					TransferredBytes: base.TransferredBytes + q.TransferredBytes, Deletes: base.Deletes + q.Deletes})
+			}
+		}
+		p, err = syncOnce(actx, src, dst, cb)
+		total.TransferredFiles += p.TransferredFiles
+		total.TransferredBytes += p.TransferredBytes
+		total.Deletes += p.Deletes
+		total.CheckedFiles = p.CheckedFiles
+		if err == nil || ctx.Err() != nil || fserrors.IsFatalError(err) || fserrors.IsNoRetryError(err) ||
+			attempt >= syncAttempts || (maxDelete >= 0 && total.Deletes >= maxDelete) {
 			break
 		}
 		slog.Warn("mirror: sync failed, retrying", "attempt", attempt, "err", err)
@@ -182,7 +203,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 			break
 		}
 	}
-	res.Transferred, res.Deleted, res.Checks, res.Bytes = p.TransferredFiles, p.Deletes, p.CheckedFiles, p.TransferredBytes
+	res.Transferred, res.Deleted, res.Checks, res.Bytes = total.TransferredFiles, total.Deletes, total.CheckedFiles, total.TransferredBytes
 	if err != nil {
 		r := errResult(ctx, fmt.Errorf("镜像失败: %w", err))
 		r.Transferred, r.Deleted, r.Checks, r.Bytes = res.Transferred, res.Deleted, res.Checks, res.Bytes
