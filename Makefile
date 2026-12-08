@@ -1,7 +1,13 @@
-.PHONY: test web build
+.PHONY: test it web build
 
 test:
 	go test ./...
+
+# 集成测试：需要 docker（minio / webdav / samba）
+it:
+	@set -e; eval "$$(scripts/it-env.sh up)"; \
+	trap 'scripts/it-env.sh down' EXIT; \
+	go test -tags integration -count=1 ./internal/endpoint/...
 
 web:
 	cd web && pnpm install && pnpm build
