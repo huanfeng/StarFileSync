@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
+	_ "time/tzdata" // 内嵌时区数据：镜像/系统缺 tzdata 时 TZ=Asia/Shanghai 仍然生效
 
 	"github.com/huanfeng/wind-filesync/internal/api"
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
@@ -28,7 +31,13 @@ func main() {
 	}
 }
 
+// defaultMemoryLimit 是未设置 GOMEMLIMIT 时的软内存上限（见 docs/perf-baseline.md）。
+const defaultMemoryLimit = 768 << 20
+
 func run() error {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(defaultMemoryLimit)
+	}
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "配置错误:", err)
@@ -46,6 +55,12 @@ func run() error {
 	blobstore.Register(st.GetEndpoint)
 	mgr := repomgr.New(cfg, st)
 
+	// 先占端口：端口冲突时直接退出，不启动调度（否则到期任务会被启动后立即取消）。
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("监听 %s: %w", cfg.Listen, err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -62,13 +77,15 @@ func run() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(ln) }()
 	slog.Info("wfs 已启动", "listen", cfg.Listen, "dataDir", cfg.DataDir)
 
 	var serveErr error
 	select {
 	case <-ctx.Done():
-		slog.Info("收到退出信号，正在关闭")
+		// 立即恢复默认信号处理：关闭过程中再按一次 Ctrl-C 直接退出。
+		stop()
+		slog.Info("收到退出信号，正在关闭（再次按 Ctrl-C 强制退出）")
 	case serveErr = <-errCh:
 		stop()
 	}

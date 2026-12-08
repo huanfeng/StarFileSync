@@ -27,7 +27,7 @@ const (
 	maintenanceInterval = 24 * time.Hour
 	// maintenanceFirstDelay 是启动后第一次维护的延迟，避免与启动时的计划备份争抢。
 	// kopia ModeAuto 会自行判断维护是否到期，因此启动后尽早调用一次是安全的。
-	maintenanceFirstDelay = 10 * time.Minute
+	maintenanceFirstDelay = time.Minute
 	// maxSleep 是调度循环两次醒来之间的最长间隔，用来容忍系统休眠、时钟跳变等情况。
 	maxSleep = time.Minute
 )

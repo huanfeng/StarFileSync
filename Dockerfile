@@ -17,7 +17,7 @@ COPY --from=web /src/web/dist/ internal/webui/dist/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wfs ./cmd/wfs
 
 FROM alpine:3.21
-RUN adduser -D -u 10001 wfs && mkdir /data && chown wfs:wfs /data
+RUN apk add --no-cache tzdata && adduser -D -u 10001 wfs && mkdir /data && chown wfs:wfs /data
 COPY --from=build /out/wfs /usr/local/bin/wfs
 ENV WFS_IN_DOCKER=1
 USER 10001
