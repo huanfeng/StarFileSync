@@ -894,3 +894,77 @@ func TestAPI_NotifyTestSend(t *testing.T) {
 	}
 	e.call("POST", "/api/notify/channels/nope/test", nil, 404, nil)
 }
+
+func TestAPI_RepoInsideMirrorTargetRejected(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	e.call("POST", "/api/tasks", mirrorTask("m", t.TempDir(), mt(ep, "backup")), 201, nil)
+	// create：仓库在镜像目标里面 / 包含镜像目标 / 等于镜像目标
+	for _, sub := range []string{"backup/kopia", "", "/backup/"} {
+		if _, code := e.repo(ep, sub, "pw"); code != 400 {
+			t.Fatalf("create repo %q = %d, want 400", sub, code)
+		}
+	}
+	// 另一个 local 端点，绝对路径落在同一镜像目标里
+	var ep2 idResp
+	e.call("POST", "/api/endpoints", map[string]any{"name": "same", "kind": "local", "path": filepath.Join(root, "backup")}, 201, &ep2)
+	if _, code := e.repo(ep2.ID, "kopia", "pw"); code != 400 {
+		t.Fatalf("create repo via other endpoint = %d, want 400", code)
+	}
+	// connect：先建好仓库再断开（数据保留），之后建镜像任务覆盖它；没有校验时 connect 会成功（201）。
+	other, oroot := e.localEndpoint()
+	seed, code := e.repo(other, "mir/x", "pw")
+	if code != 201 {
+		t.Fatalf("seed repo = %d", code)
+	}
+	e.call("DELETE", "/api/repos/"+seed.ID, nil, 204, nil)
+	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(other, "mir")), 201, nil)
+	var ep3 idResp
+	e.call("POST", "/api/endpoints", map[string]any{"name": "alias", "kind": "local", "path": filepath.Join(oroot, "mir")}, 201, &ep3)
+	for _, c := range []struct{ ep, sub string }{{other, "mir/x"}, {ep3.ID, "x"}} {
+		code, b, _ := e.do("POST", "/api/repos", map[string]any{"name": "c", "endpointId": c.ep, "subPath": c.sub, "password": "pw", "mode": "connect"})
+		if code != 400 || !strings.Contains(string(b), "镜像") {
+			t.Fatalf("connect %s/%s = %d %s", c.ep, c.sub, code, b)
+		}
+	}
+	// 不重叠的位置不受影响
+	if _, code := e.repo(ep, "elsewhere", "pw"); code != 201 {
+		t.Fatalf("non-overlapping repo = %d", code)
+	}
+}
+
+func TestAPI_ReferencedEndpointLocationChangeRejected(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	e.call("POST", "/api/tasks", mirrorTask("m", t.TempDir(), mt(ep, "out")), 201, nil)
+	e.call("PUT", "/api/endpoints/"+ep, map[string]any{"name": "local", "kind": "local", "path": t.TempDir()}, 409, nil)
+	e.call("PUT", "/api/endpoints/"+ep, map[string]any{"name": "renamed", "kind": "local", "path": root + "/"}, 200, nil)
+
+	// 被仓库引用的 webdav 端点：改 url/path/kind → 409；只改密码 → 200
+	ctx := context.Background()
+	if err := e.st.PutEndpoint(ctx, endpoint.Endpoint{ID: "dav", Name: "dav", Kind: endpoint.KindWebDAV, Path: "base",
+		Params: map[string]string{"url": "https://h/dav", "user": "u"}, Secrets: map[string]string{"pass": "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutRepo(ctx, store.Repo{ID: "rdav", Name: "rdav", EndpointID: "dav", Password: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	dav := func(url, path, kind string) map[string]any {
+		return map[string]any{"name": "dav", "kind": kind, "path": path,
+			"params": map[string]string{"url": url, "user": "u2"}, "secrets": map[string]string{"pass": "NewPw"}}
+	}
+	e.call("PUT", "/api/endpoints/dav", dav("https://other/dav", "base", "webdav"), 409, nil)
+	e.call("PUT", "/api/endpoints/dav", dav("https://h/dav", "moved", "webdav"), 409, nil)
+	e.call("PUT", "/api/endpoints/dav", dav("https://h/dav", "base", "smb"), 409, nil)
+	e.call("PUT", "/api/endpoints/dav", dav("https://h/dav", "base", "webdav"), 200, nil)
+	got, _ := e.st.GetEndpoint(ctx, "dav")
+	if got.Secrets["pass"] != "NewPw" || got.Params["user"] != "u2" {
+		t.Fatalf("endpoint = %+v", got)
+	}
+
+	// 未被引用的端点可以随意改
+	free, _ := e.localEndpoint()
+	e.call("PUT", "/api/endpoints/"+free, map[string]any{"name": "free", "kind": "local", "path": t.TempDir()}, 200, nil)
+}

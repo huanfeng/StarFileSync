@@ -89,12 +89,20 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badf("mode must be \"create\" or \"connect\""))
 		return
 	}
-	if _, err := s.d.Store.GetEndpoint(r.Context(), req.EndpointID); err != nil {
+	ep, err := s.d.Store.GetEndpoint(r.Context(), req.EndpointID)
+	if err != nil {
 		writeErr(w, badf("endpoint %q does not exist", req.EndpointID))
 		return
 	}
+	// 仓库不能落在镜像目标里（或包含镜像目标）：镜像运行会删除目标端多出的文件。
+	if t, ok, err := s.mirrorTargetOverlapping(r.Context(), locationOf(ep, req.SubPath)); err != nil {
+		writeErr(w, err)
+		return
+	} else if ok {
+		writeErr(w, badf("仓库位置与镜像任务「%s」的镜像目标重叠，镜像运行会删除仓库文件", t.Name))
+		return
+	}
 	repo := store.Repo{ID: uuid.NewString(), Name: req.Name, EndpointID: req.EndpointID, SubPath: req.SubPath, Password: req.Password}
-	var err error
 	if req.Mode == "create" {
 		err = s.d.Repos.Create(r.Context(), repo)
 	} else {

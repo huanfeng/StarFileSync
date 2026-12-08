@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
 )
@@ -88,39 +86,6 @@ type taskReq struct {
 	Excludes         []string          `json:"excludes"`
 	Retention        *retentionDTO     `json:"retention"`
 	Enabled          bool              `json:"enabled"`
-}
-
-// cleanSub 规范化端点下的子路径：去掉首尾斜杠，消解 . 与 ..（不会越出端点根）。
-func cleanSub(sub string) string {
-	return strings.Trim(path.Clean("/"+sub), "/")
-}
-
-// location 是一个可比较的存储位置：同 key 下 path 互相包含即视为重叠。
-// 本机路径（本机源与 local 端点）的 key 为 "local"，path 为绝对路径；
-// 其它端点的 key 为 "ep:<ID>"，path 为 "/"+子路径。
-type location struct{ key, path string }
-
-func (a location) overlaps(b location) bool {
-	if a.key != b.key {
-		return false
-	}
-	within := func(parent, child string) bool {
-		return parent == child || parent == "/" || strings.HasPrefix(child, parent+"/")
-	}
-	return within(a.path, b.path) || within(b.path, a.path)
-}
-
-// locate 返回端点 epID 下子路径 sub 的位置；端点不存在时返回 store.ErrNotFound。
-func (s *Server) locate(ctx context.Context, epID, sub string) (location, error) {
-	ep, err := s.d.Store.GetEndpoint(ctx, epID)
-	if err != nil {
-		return location{}, err
-	}
-	sub = cleanSub(sub)
-	if ep.Kind == endpoint.KindLocal {
-		return location{"local", filepath.ToSlash(filepath.Join(ep.Path, filepath.FromSlash(sub)))}, nil
-	}
-	return location{"ep:" + epID, "/" + sub}, nil
 }
 
 // buildTask 校验请求并转成 store.Task。冲突（409）：备份任务与其它备份任务同源（TaskSourceKey 相同）
