@@ -1,5 +1,7 @@
 # 性能基线
 
+> 下文「结果」「断言结果」「堆剖面」是修复前的数据；修复后的数字见「修复后」一节。
+
 日期：2026-12-08。测试：`WFS_BENCH_FILES=<N> [WFS_BENCH_PROFILE=<path>] go test -tags bench -run TestPerfBaseline -timeout 2h ./internal/backup/`（`internal/backup/bench_test.go`）。
 
 数据集：1000 个目录，文件均匀分布，每个文件 0–8KiB 随机内容（不可压缩），确定性种子。仓库为本机 local 端点，加密，默认压缩设置。
@@ -47,10 +49,46 @@
 - 测试自身开销很小（约 9.7 MB），因此阶段增量基本由备份引擎（kopia）产生。
 - 剖面只覆盖一个时间点，不能据此判断增长曲线；10 万与 100 万文件的峰值增量比（470 → 1315 MiB）是亚线性的，本文不推断「内存随文件数线性增长」。
 
+## 修复后（2026-12-08，最终评审 R14/I4）
+
+三项措施（均已默认启用）：
+
+1. 上传并行度 `Uploader.ParallelUploads = min(NumCPU, 8)`（不写仓库策略）。
+2. 上传期间每新哈希 10 万个文件中途 Flush 写会话，把内存中的内容索引写成索引 blob。
+3. 未设置 `GOMEMLIMIT` 时软内存上限 768 MiB（`cmd/wfs/main.go`；基线测试同样设置）。
+
+分项对比用 `WFS_BENCH_PARALLEL=<n>`、`WFS_BENCH_FLUSH_EVERY=<n>`（0 = 不中途 Flush）、`WFS_BENCH_NO_MEMLIMIT=1` 关闭对应措施。
+同一台机器、同一天顺序执行（测试二进制相同）；「修复前」一行是关闭全部三项后重测，和上文 1315 MiB 的旧数据有正常波动。
+
+### 100 万文件，各阶段 HeapInuse 峰值增量与耗时
+
+| 配置 | 首次备份 耗时 | 首次备份 增量 | 首次 VmHWM | 无变化重扫 耗时 / 增量 | 0.1% 变化 耗时 / 增量 | 断言 |
+|---|---|---|---|---|---|---|
+| 修复前（并行 48，不 Flush，无上限） | 42.1 s | **1245.5 MiB** | 1216 MiB | 2.73 s / 575.7 MiB | 3.58 s / 751.0 MiB | 首次未通过 |
+| 仅措施 1（并行 8） | 51.4 s | 988.4 MiB | 1056 MiB | 3.53 s / 231.3 MiB | 3.95 s / 245.9 MiB | 通过（余量很小） |
+| 仅措施 2（中途 Flush） | 52.8 s | 729.9 MiB | 737 MiB | 2.56 s / 635.8 MiB | 3.83 s / 657.7 MiB | 通过 |
+| 仅措施 3（768 MiB 软上限） | 42.0 s | 696.6 MiB | 752 MiB | 2.69 s / 509.1 MiB | 3.55 s / 470.3 MiB | 通过 |
+| **三项全开（默认）** | 64.3 s | **510.9 MiB** | 549 MiB | 3.42 s / 208.2 MiB | 3.56 s / 215.1 MiB | 通过 |
+
+### 10 万文件，三项全开
+
+| 阶段 | 耗时 | 基线 HeapInuse | 峰值 HeapInuse | 增量 | VmHWM |
+|---|---|---|---|---|---|
+| 首次备份 | 5.46 s | 14.5 MiB | 319.2 MiB | 304.7 MiB | 335 MiB |
+| 无变化重扫 | 0.69 s | 91.3 MiB | 168.6 MiB | 77.2 MiB | 237 MiB |
+| 0.1% 变化（100 个文件） | 0.73 s | 91.5 MiB | 197.0 MiB | 105.5 MiB | 240 MiB |
+
+结论：
+
+- 三项全开后百万文件首备增量 510.9 MiB（修复前 1245.5 MiB），所有阶段都在 1 GiB 以内；无变化重扫为首备的 5.3%（< 30%）。
+- 代价是首备耗时：42 s → 64 s（+53%）。单开措施 1 或措施 2 各增加约 10 s，单开措施 3 不变；三项叠加后增加约 22 s（软上限下 GC 更频繁，原因未进一步剖析）。
+  这是在本地 ZFS、48 线程上的数字；目标是网络存储时上传带宽通常才是瓶颈，影响应更小（未测）。
+- 软上限是「软」的：存活数据超过 768 MiB 时 Go 不会 OOM，只会更频繁地 GC。
+
 ## 环境
 
 - CPU：AMD EPYC 7402，24 核 48 线程；GOMAXPROCS=48，NumCPU=48
 - 内存：256 GB
 - 文件系统：ZFS（数据目录与仓库在不同临时目录，均在此盘）
 - Go：go1.26.4；kopia：v0.23.1
-- 上传并行度：`Uploader.ParallelUploads` 未设置，由 kopia 取策略 `MaxParallelFileReads`，缺省为 `runtime.NumCPU()` = 48（源码 `snapshot/upload/upload.go` `effectiveParallelFileReads`）
+- 上传并行度：修复前 `Uploader.ParallelUploads` 未设置，由 kopia 取策略 `MaxParallelFileReads`，缺省为 `runtime.NumCPU()` = 48（源码 `snapshot/upload/upload.go` `effectiveParallelFileReads`）；修复后固定为 min(NumCPU, 8) = 8
