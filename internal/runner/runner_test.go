@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -931,4 +933,84 @@ func TestRunner_SubscriberPanicIsolated(t *testing.T) {
 	waitFor(t, "event 1", func() bool { return len(events()) == 1 })
 	r.Trigger("t1")
 	waitFor(t, "event 2", func() bool { return len(events()) == 2 })
+}
+
+func shortWatch(t *testing.T) {
+	t.Helper()
+	old := watchDebounceDur
+	watchDebounceDur = 100 * time.Millisecond
+	t.Cleanup(func() { watchDebounceDur = old })
+}
+
+// touchUntil 反复写文件直到 cond 成立（监听在后台初始化，可能晚于第一次写入）。
+func touchUntil(t *testing.T, dir string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; !cond(); i++ {
+		if time.Now().After(deadline) {
+			t.Fatal("timeout waiting for watch trigger")
+		}
+		os.WriteFile(filepath.Join(dir, "f.txt"), []byte(fmt.Sprint(i)), 0o644)
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func TestRunner_WatchTriggers(t *testing.T) {
+	shortWatch(t)
+	src := t.TempDir()
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", SourcePath: src, TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: true})
+	putTask(t, st, store.Task{ID: "t2", SourcePath: t.TempDir(), TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+
+	touchUntil(t, src, func() bool { return finishedRuns(t, st, "t1") >= 1 })
+	if n := finishedRuns(t, st, "t2"); n != 0 {
+		t.Errorf("task without Watch ran %d times", n)
+	}
+}
+
+func TestRunner_WatchStopsWhenDisabled(t *testing.T) {
+	shortWatch(t)
+	src := t.TempDir()
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", SourcePath: src, TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+	touchUntil(t, src, func() bool { return finishedRuns(t, st, "t1") >= 1 })
+
+	putTask(t, st, store.Task{ID: "t1", SourcePath: src, TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: false})
+	r.Reload()
+	waitFor(t, "watcher stopped", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.watchers) == 0
+	})
+	time.Sleep(300 * time.Millisecond) // 排空已触发的运行
+	before := finishedRuns(t, st, "t1")
+	os.WriteFile(filepath.Join(src, "g.txt"), []byte("x"), 0o644)
+	time.Sleep(500 * time.Millisecond)
+	if after := finishedRuns(t, st, "t1"); after != before {
+		t.Errorf("runs %d -> %d after watch disabled", before, after)
+	}
+}
+
+func TestRunner_WatchDegradedPolls(t *testing.T) {
+	shortWatch(t)
+	old := degradedInterval
+	degradedInterval = 100 * time.Millisecond
+	t.Cleanup(func() { degradedInterval = old })
+	src := t.TempDir()
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", SourcePath: src, TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+	waitFor(t, "watcher", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.watchers) == 1 })
+
+	r.mu.Lock()
+	e := r.watchers["t1"]
+	r.mu.Unlock()
+	r.watchDegraded("t1", e, true) // 模拟监听上报退化
+	waitFor(t, "degraded flag", func() bool { s, _ := statusOf(r, "t1"); return s.WatchDegraded })
+	waitFor(t, "periodic runs", func() bool { return finishedRuns(t, st, "t1") >= 3 })
 }

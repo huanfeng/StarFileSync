@@ -24,6 +24,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/wind-filesync/internal/watch"
 )
 
 const (
@@ -34,8 +35,17 @@ const (
 	maintenanceFirstDelay = time.Minute
 	// maxSleep 是调度循环两次醒来之间的最长间隔，用来容忍系统休眠、时钟跳变等情况。
 	maxSleep = time.Minute
+	// watchDebounce 是文件变化监听的去抖时间。
+	watchDebounce = 30 * time.Second
 	// eventBuffer 是事件队列容量；满时丢弃最旧的事件。
 	eventBuffer = 256
+)
+
+// 监听相关的可替换变量（测试中缩短）。
+var (
+	watchDebounceDur = watchDebounce
+	// degradedInterval 是监听退化后定期触发的间隔。
+	degradedInterval = 10 * time.Minute
 )
 
 // 运行记录的目标类型（store.Run.TargetKind / Event.TargetKind）。
@@ -106,6 +116,14 @@ type Runner struct {
 	maintNext    map[string]time.Time
 	maintRunning map[string]bool
 	subscribers  []func(Event)
+	watchers     map[string]*watchEntry
+}
+
+// watchEntry 是一个任务正在运行的文件监听。
+type watchEntry struct {
+	path, excludes string
+	ctx            context.Context
+	cancel         context.CancelFunc
 }
 
 // taskState 是单个任务的运行时状态，除 trigger 外的字段都由 Runner.mu 保护。
@@ -158,6 +176,7 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		repoLocks:    map[string]*sync.Mutex{},
 		maintNext:    map[string]time.Time{},
 		maintRunning: map[string]bool{},
+		watchers:     map[string]*watchEntry{},
 	}
 }
 
@@ -411,6 +430,89 @@ func (r *Runner) refresh(ctx context.Context) {
 				ts.cancel()
 			}
 			delete(r.tasks, id)
+		}
+	}
+	r.syncWatchersLocked(tasks)
+}
+
+// syncWatchersLocked 让文件监听与任务配置一致：为 Watch 且本机源且启用的任务启动监听，
+// 不再符合条件或 SourcePath/Excludes 变化的任务停止（变化时重建，同时清除退化标记）。
+func (r *Runner) syncWatchersLocked(tasks []store.Task) {
+	want := map[string]store.Task{}
+	for _, t := range tasks {
+		if t.Watch && t.SourceEndpointID == "" && t.Enabled {
+			want[t.ID] = t
+		}
+	}
+	for id, e := range r.watchers {
+		t, ok := want[id]
+		if ok && e.path == t.SourcePath && e.excludes == strings.Join(t.Excludes, "\n") {
+			continue
+		}
+		e.cancel()
+		delete(r.watchers, id)
+		if ts := r.tasks[id]; ts != nil {
+			ts.watchDegraded = false
+		}
+	}
+	if r.ctx == nil || r.stopped || r.ctx.Err() != nil {
+		return
+	}
+	for id, t := range want {
+		if _, ok := r.watchers[id]; ok {
+			continue
+		}
+		r.startWatchLocked(id, t)
+	}
+}
+
+// startWatchLocked 启动一个任务的监听。监听的回调只在后台 goroutine 中执行，因此持锁调用 watch.New 是安全的。
+func (r *Runner) startWatchLocked(id string, t store.Task) {
+	ctx, cancel := context.WithCancel(r.ctx)
+	e := &watchEntry{path: t.SourcePath, excludes: strings.Join(t.Excludes, "\n"), ctx: ctx, cancel: cancel}
+	w, err := watch.New(t.SourcePath, t.Excludes, watchDebounceDur,
+		func() { r.Trigger(id) },
+		func(degraded bool) { r.watchDegraded(id, e, degraded) })
+	if err != nil {
+		cancel()
+		slog.Warn("runner: start watch", "task", id, "path", t.SourcePath, "err", err)
+		return
+	}
+	r.watchers[id] = e
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		<-ctx.Done()
+		w.Close()
+	}()
+}
+
+// watchDegraded 处理监听上报的退化：标记任务状态并启动定期触发。过期的监听（已被替换）的上报被忽略。
+func (r *Runner) watchDegraded(id string, e *watchEntry, degraded bool) {
+	r.mu.Lock()
+	cur := r.watchers[id] == e
+	if cur {
+		r.stateLocked(id).watchDegraded = degraded
+	}
+	r.mu.Unlock()
+	if cur && degraded {
+		r.wg.Add(1) // 调用方是监听 goroutine，其退出被 Wait 等待，因此 Wait 不会已返回
+		go r.pollDegraded(e.ctx, id)
+	}
+}
+
+// pollDegraded 在监听退化后立即触发一次（可能已漏掉事件），之后每 degradedInterval 触发一次。
+func (r *Runner) pollDegraded(ctx context.Context, id string) {
+	defer r.wg.Done()
+	r.Trigger(id)
+	tk := time.NewTicker(degradedInterval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			r.Trigger(id)
 		}
 	}
 }
