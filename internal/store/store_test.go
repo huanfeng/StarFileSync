@@ -145,6 +145,7 @@ func TestStore_TaskRoundTripAndRepoInUse(t *testing.T) {
 		Excludes:      []string{"*.tmp"},
 		Retention:     &Retention{KeepLatest: 5, KeepDaily: 7},
 		Enabled:       true,
+		Mode:          ModeBackup, MirrorTargets: []MirrorTarget{},
 	}
 	if err := s.PutTask(ctx, task); err != nil {
 		t.Fatal(err)
@@ -216,6 +217,7 @@ func TestStore_RunsLifecycle(t *testing.T) {
 	if got.FinishedAt == nil || !got.FinishedAt.Equal(fin) {
 		t.Fatalf("finished=%v", got.FinishedAt)
 	}
+	want.TargetKind = "repo"
 	got.FinishedAt, want.FinishedAt = nil, nil
 	if !got.StartedAt.Equal(want.StartedAt) {
 		t.Fatalf("started %v vs %v", got.StartedAt, want.StartedAt)
@@ -291,4 +293,111 @@ func TestStore_ReopenIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
+}
+
+func TestStore_TaskM2Fields(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	_ = s.PutEndpoint(ctx, davEndpoint("e1"))
+	in := Task{ID: "m1", Name: "m", Mode: ModeMirror, SourceEndpointID: "e1", SourcePath: "sub",
+		MirrorTargets: []MirrorTarget{{EndpointID: "e1", SubPath: "x"}},
+		Mirror:        MirrorOptions{DeleteMinFiles: 10, DeleteRatio: 0.2, TrashDays: 7}, Watch: true}
+	if err := s.PutTask(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTask(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.MirrorTargets, in.MirrorTargets) || got.Mode != ModeMirror ||
+		got.Mirror != in.Mirror || !got.Watch || got.SourceEndpointID != "e1" {
+		t.Fatalf("got %+v", got)
+	}
+	if d := (MirrorOptions{}).WithDefaults(); d.DeleteMinFiles != 50 || d.DeleteRatio != 0.10 || d.TrashDays != 0 {
+		t.Fatalf("defaults %+v", d)
+	}
+}
+
+func TestStore_OldTaskDefaultsBackup(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	if _, err := s.db.Exec(`INSERT INTO tasks(id,name,source_path) VALUES ('old','o','/x')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTask(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != ModeBackup || got.Watch || len(got.MirrorTargets) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestStore_RunTargetKind(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	setupRunFixtures(t, s)
+	a, _ := s.StartRun(ctx, "t1", "r1")
+	b, err := s.StartRunTarget(ctx, "t1", "endpoint", "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, _ := s.ListRuns(ctx, "t1", 10, 0)
+	kinds := map[int64]string{}
+	for _, r := range runs {
+		kinds[r.ID] = r.TargetKind
+	}
+	if kinds[a] != "repo" || kinds[b] != "endpoint" {
+		t.Fatalf("kinds=%v", kinds)
+	}
+}
+
+func TestStore_NotifyChannelSecretMasked(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	c := NotifyChannel{ID: "c1", Name: "f", Kind: "feishu", URL: "https://x", Secret: "s3", Mode: "throttle",
+		ThrottleMinutes: 60, DigestAt: "09:00", NotifyRecovery: true, Enabled: true}
+	if err := s.PutNotifyChannel(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Secret = "******"
+	c.Name = "f2"
+	if err := s.PutNotifyChannel(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetNotifyChannel(ctx, "c1")
+	if err != nil || got.Secret != "s3" || got.Name != "f2" || !got.NotifyRecovery || got.ThrottleMinutes != 60 {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if b, _ := json.Marshal(got); strings.Contains(string(b), "s3") {
+		t.Fatalf("secret leaked: %s", b)
+	}
+	l, _ := s.ListNotifyChannels(ctx)
+	if len(l) != 1 {
+		t.Fatal(l)
+	}
+	if err := s.DeleteNotifyChannel(ctx, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetNotifyChannel(ctx, "c1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestStore_DeleteEndpointInUseByMirror(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	_ = s.PutEndpoint(ctx, davEndpoint("src"))
+	_ = s.PutEndpoint(ctx, davEndpoint("dst"))
+	_ = s.PutEndpoint(ctx, davEndpoint("free"))
+	_ = s.PutTask(ctx, Task{ID: "m", Name: "m", Mode: ModeMirror, SourceEndpointID: "src",
+		MirrorTargets: []MirrorTarget{{EndpointID: "dst"}}})
+	for _, id := range []string{"src", "dst"} {
+		if err := s.DeleteEndpoint(ctx, id); !errors.Is(err, ErrInUse) {
+			t.Fatalf("%s: want ErrInUse, got %v", id, err)
+		}
+	}
+	if err := s.DeleteEndpoint(ctx, "free"); err != nil {
+		t.Fatal(err)
+	}
 }

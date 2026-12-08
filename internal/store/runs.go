@@ -6,11 +6,12 @@ import (
 )
 
 // Run 是一次任务对某个仓库的执行记录。
-// Status 取值："running" | "success" | "partial" | "failed" | "canceled"。
+// Status 取值："running" | "success" | "partial" | "failed" | "canceled" | "blocked"。
 type Run struct {
 	ID          int64      `json:"id"`
 	TaskID      string     `json:"task_id"`
-	RepoID      string     `json:"repo_id"`
+	RepoID      string     `json:"repo_id"`     // 目标 ID，含义由 TargetKind 决定
+	TargetKind  string     `json:"target_kind"` // "repo" | "endpoint"
 	Status      string     `json:"status"`
 	StartedAt   time.Time  `json:"started_at"`
 	FinishedAt  *time.Time `json:"finished_at"`
@@ -24,9 +25,14 @@ type Run struct {
 
 // StartRun 记录一次开始执行，返回运行 ID。
 func (s *Store) StartRun(ctx context.Context, taskID, repoID string) (int64, error) {
+	return s.StartRunTarget(ctx, taskID, "repo", repoID)
+}
+
+// StartRunTarget 记录一次针对指定目标（"repo" | "endpoint"）的开始执行。
+func (s *Store) StartRunTarget(ctx context.Context, taskID, targetKind, targetID string) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO runs(task_id, repo_id, status, started_at) VALUES (?,?,?,?)`,
-		taskID, repoID, "running", ms(time.Now()))
+		`INSERT INTO runs(task_id, repo_id, target_kind, status, started_at) VALUES (?,?,?,?,?)`,
+		taskID, targetID, targetKind, "running", ms(time.Now()))
 	if err != nil {
 		return 0, err
 	}
@@ -65,7 +71,7 @@ func (s *Store) ListRuns(ctx context.Context, taskID string, limit, offset int) 
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, repo_id, status, started_at, finished_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, repo_id, target_kind, status, started_at, finished_at,
 		files, bytes, error_count, message, failed_paths, snapshot_id FROM runs
 		WHERE (? = '' OR task_id = ?) ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`,
 		taskID, taskID, limit, offset)
@@ -79,7 +85,7 @@ func (s *Store) ListRuns(ctx context.Context, taskID string, limit, offset int) 
 		var started int64
 		var fin *int64
 		var failed string
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.RepoID, &r.Status, &started, &fin,
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.RepoID, &r.TargetKind, &r.Status, &started, &fin,
 			&r.Files, &r.Bytes, &r.ErrorCount, &r.Message, &failed, &r.SnapshotID); err != nil {
 			return nil, err
 		}

@@ -99,14 +99,59 @@ func (s *Store) ListEndpoints(ctx context.Context) ([]endpoint.Endpoint, error) 
 	return out, rows.Err()
 }
 
-// DeleteEndpoint 删除端点；被仓库引用时返回 ErrInUse。
+// DeleteEndpoint 删除端点；被仓库、任务来源或镜像目标引用时返回 ErrInUse。
+// 检查与删除在同一事务内。
 func (s *Store) DeleteEndpoint(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos WHERE endpoint_id = ?`, id).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos WHERE endpoint_id = ?`, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return ErrInUse
 	}
-	return s.execDelete(ctx, `DELETE FROM endpoints WHERE id = ?`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT source_endpoint_id, mirror_targets FROM tasks`)
+	if err != nil {
+		return err
+	}
+	inUse := false
+	for rows.Next() {
+		var src, mt string
+		if err := rows.Scan(&src, &mt); err != nil {
+			rows.Close()
+			return err
+		}
+		var targets []MirrorTarget
+		if err := fromJSON(mt, &targets); err != nil {
+			rows.Close()
+			return err
+		}
+		if src == id {
+			inUse = true
+		}
+		for _, t := range targets {
+			if t.EndpointID == id {
+				inUse = true
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if inUse {
+		return ErrInUse
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM endpoints WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
