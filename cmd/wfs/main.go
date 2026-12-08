@@ -18,6 +18,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/runner"
 	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/wind-filesync/internal/webui"
 )
 
 func main() {
@@ -51,9 +52,13 @@ func run() error {
 	rn := runner.New(st, mgr, time.Now)
 	rn.Start(ctx)
 
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, NodeName: cfg.NodeName}).Handler())
+	mux.Handle("/", webui.Handler())
+
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, NodeName: cfg.NodeName}).Handler(),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

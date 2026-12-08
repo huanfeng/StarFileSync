@@ -1,4 +1,4 @@
-.PHONY: test it web build
+.PHONY: test it web build docker
 
 test:
 	go test ./...
@@ -11,8 +11,11 @@ it:
 
 web:
 	cd web && pnpm install && pnpm build
-	rm -rf internal/webui/dist/assets
+	find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 	cp -r web/dist/. internal/webui/dist/
 
 build: web
 	go build -o bin/wfs ./cmd/wfs
+
+docker:
+	docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t wind-filesync:dev .
