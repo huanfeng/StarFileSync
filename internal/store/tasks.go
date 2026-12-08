@@ -1,0 +1,98 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/huanfeng/wind-filesync/internal/schedule"
+)
+
+// Retention 是快照保留策略；任务的 Retention 为 nil 表示永久保留。
+type Retention struct {
+	KeepLatest  int `json:"keep_latest"`
+	KeepDaily   int `json:"keep_daily"`
+	KeepWeekly  int `json:"keep_weekly"`
+	KeepMonthly int `json:"keep_monthly"`
+}
+
+// Task 是一个备份任务。
+type Task struct {
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	SourcePath    string        `json:"source_path"`
+	TargetRepoIDs []string      `json:"target_repo_ids"`
+	Schedule      schedule.Spec `json:"schedule"`
+	Excludes      []string      `json:"excludes"` // gitignore 风格
+	Retention     *Retention    `json:"retention"`
+	Enabled       bool          `json:"enabled"`
+}
+
+const taskCols = `id, name, source_path, target_repo_ids, schedule, excludes, retention, enabled`
+
+func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
+	var t Task
+	var targets, sched, excl, ret string
+	var en int
+	if err := sc.Scan(&t.ID, &t.Name, &t.SourcePath, &targets, &sched, &excl, &ret, &en); err != nil {
+		return t, err
+	}
+	t.Enabled = en != 0
+	if err := fromJSON(targets, &t.TargetRepoIDs); err != nil {
+		return t, err
+	}
+	if err := fromJSON(sched, &t.Schedule); err != nil {
+		return t, err
+	}
+	if err := fromJSON(excl, &t.Excludes); err != nil {
+		return t, err
+	}
+	if err := fromJSON(ret, &t.Retention); err != nil {
+		return t, err
+	}
+	return t, nil
+}
+
+// PutTask 新增或更新任务。
+func (s *Store) PutTask(ctx context.Context, t Task) error {
+	t.ID = newID(t.ID)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, source_path=excluded.source_path,
+		target_repo_ids=excluded.target_repo_ids, schedule=excluded.schedule,
+		excludes=excluded.excludes, retention=excluded.retention, enabled=excluded.enabled`,
+		t.ID, t.Name, t.SourcePath, toJSON(t.TargetRepoIDs), toJSON(t.Schedule),
+		toJSON(t.Excludes), toJSON(t.Retention), boolInt(t.Enabled))
+	return err
+}
+
+// GetTask 读取任务，不存在返回 ErrNotFound。
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+	t, err := scanTask(s.db.QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+// ListTasks 列出所有任务。
+func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskCols+` FROM tasks ORDER BY name, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// DeleteTask 删除任务。
+func (s *Store) DeleteTask(ctx context.Context, id string) error {
+	return s.execDelete(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+}
