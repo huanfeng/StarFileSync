@@ -1,0 +1,117 @@
+export type EndpointKind = 'local' | 's3' | 'webdav' | 'smb'
+
+export interface Endpoint {
+  id: string
+  name: string
+  kind: EndpointKind
+  path: string
+  params: Record<string, string>
+  secrets: Record<string, string>
+}
+export type EndpointInput = Omit<Endpoint, 'id'>
+
+export interface Repo {
+  id: string
+  name: string
+  endpointId: string
+  subPath: string
+  maintainer: boolean
+  createdAt: string
+}
+export interface RepoInput {
+  name: string
+  endpointId: string
+  subPath: string
+  password: string
+  mode: 'create' | 'connect'
+}
+
+export interface Schedule {
+  kind: 'manual' | 'interval' | 'daily' | 'weekly' | 'cron'
+  at?: string
+  weekday?: number
+  hours?: number
+  cron?: string
+}
+export interface Retention {
+  keepLatest: number
+  keepDaily: number
+  keepWeekly: number
+  keepMonthly: number
+}
+export interface Task {
+  id: string
+  name: string
+  sourcePath: string
+  targetRepoIds: string[]
+  schedule: Schedule
+  excludes: string[]
+  retention: Retention | null
+  enabled: boolean
+}
+export type TaskInput = Omit<Task, 'id'>
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+// 401 时调用；默认跳转到登录页。
+let onUnauthorized: () => void = () => {
+  if (location.pathname !== '/login' && location.pathname !== '/setup') {
+    location.assign('/login')
+  }
+}
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn
+}
+
+async function request<T>(method: string, url: string, body?: unknown, opts?: { text?: boolean }): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+  })
+  if (!res.ok) {
+    let msg = res.statusText
+    try {
+      const j = await res.json()
+      if (j?.error) msg = j.error
+    } catch {
+      /* 非 JSON 错误体，沿用 statusText */
+    }
+    // 登录/初始化接口自己的 401 是「密码错」，不触发跳转
+    if (res.status === 401 && url !== '/api/login' && url !== '/api/setup') onUnauthorized()
+    throw new ApiError(res.status, msg)
+  }
+  if (res.status === 204) return undefined as T
+  return (opts?.text ? res.text() : res.json()) as Promise<T>
+}
+
+export const api = {
+  setupStatus: () => request<{ needsSetup: boolean }>('GET', '/api/setup/status'),
+  setup: (password: string) => request<{ ok: boolean }>('POST', '/api/setup', { password }),
+  login: (password: string) => request<{ ok: boolean }>('POST', '/api/login', { password }),
+  logout: () => request<void>('POST', '/api/logout'),
+
+  listEndpoints: () => request<Endpoint[]>('GET', '/api/endpoints'),
+  createEndpoint: (e: EndpointInput) => request<Endpoint>('POST', '/api/endpoints', e),
+  updateEndpoint: (id: string, e: EndpointInput) => request<Endpoint>('PUT', `/api/endpoints/${id}`, e),
+  deleteEndpoint: (id: string) => request<void>('DELETE', `/api/endpoints/${id}`),
+  probeEndpoint: (id: string) => request<{ ok: boolean; error: string }>('POST', `/api/endpoints/${id}/probe`),
+
+  listRepos: () => request<Repo[]>('GET', '/api/repos'),
+  createRepo: (r: RepoInput) => request<Repo>('POST', '/api/repos', r),
+  deleteRepo: (id: string) => request<void>('DELETE', `/api/repos/${id}`),
+  repoRecovery: (id: string) => request<string>('GET', `/api/repos/${id}/recovery`, undefined, { text: true }),
+
+  listTasks: () => request<Task[]>('GET', '/api/tasks'),
+  createTask: (t: TaskInput) => request<Task>('POST', '/api/tasks', t),
+  updateTask: (id: string, t: TaskInput) => request<Task>('PUT', `/api/tasks/${id}`, t),
+  deleteTask: (id: string) => request<void>('DELETE', `/api/tasks/${id}`),
+  runTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/run`),
+}
