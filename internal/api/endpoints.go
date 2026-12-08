@@ -144,16 +144,21 @@ func (s *Server) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// probeEndpoint 总是返回 200：{ok, error}，连通性失败不是 API 错误。
+// probeEndpoint 总是返回 200：{ok, error, note?}，连通性失败不是 API 错误。
 func (s *Server) probeEndpoint(w http.ResponseWriter, r *http.Request) {
 	e, err := s.d.Store.GetEndpoint(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if err := endpoint.Probe(r.Context(), e); err != nil {
+	note, err := endpoint.Probe(r.Context(), e)
+	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "error": ""})
+	resp := map[string]any{"ok": true, "error": ""}
+	if note != "" {
+		resp["note"] = note // 如「目录尚不存在，首次使用时会自动创建」
+	}
+	writeJSON(w, 200, resp)
 }

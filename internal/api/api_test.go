@@ -999,3 +999,26 @@ func TestAPI_ReferencedEndpointLocationChangeRejected(t *testing.T) {
 	free, _ := e.localEndpoint()
 	e.call("PUT", "/api/endpoints/"+free, map[string]any{"name": "free", "kind": "local", "path": t.TempDir()}, 200, nil)
 }
+
+func TestAPI_ProbeMissingDirNote(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	var ep idResp
+	e.call("POST", "/api/endpoints", map[string]any{"name": "fresh", "kind": "local", "path": t.TempDir() + "/not-yet"}, 201, &ep)
+	var got struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+		Note  string `json:"note"`
+	}
+	e.call("POST", "/api/endpoints/"+ep.ID+"/probe", nil, 200, &got)
+	if !got.OK || !strings.Contains(got.Note, "首次使用时会自动创建") {
+		t.Fatalf("probe = %+v", got)
+	}
+	// 存在的目录没有 note
+	id, _ := e.localEndpoint()
+	got.Note = ""
+	e.call("POST", "/api/endpoints/"+id+"/probe", nil, 200, &got)
+	if !got.OK || got.Note != "" {
+		t.Fatalf("probe existing = %+v", got)
+	}
+}

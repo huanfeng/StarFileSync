@@ -61,7 +61,7 @@ func TestIntegration_Backends(t *testing.T) {
 			if err := f.Mkdir(ctx, ""); err != nil {
 				t.Fatalf("mkdir: %v", err)
 			}
-			if err := Probe(ctx, e); err != nil {
+			if _, err := Probe(ctx, e); err != nil {
 				t.Fatal(err)
 			}
 			data := []byte("wfs integration")
