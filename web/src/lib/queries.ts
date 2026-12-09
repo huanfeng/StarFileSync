@@ -10,6 +10,7 @@ export const qk = {
   runs: (limit: number, offset: number) => ['runs', limit, offset] as const,
   runsAll: ['runs'] as const,
   notifyChannels: ['notifyChannels'] as const,
+  info: ['info'] as const,
 }
 
 export function useEndpoints() {
@@ -35,4 +36,9 @@ export function useRuns(limit: number, offset: number) {
 
 export function useNotifyChannels() {
   return useQuery({ queryKey: qk.notifyChannels, queryFn: api.listNotifyChannels })
+}
+
+/** 版本号、节点名等只读信息；基本不变，不轮询 */
+export function useInfo() {
+  return useQuery({ queryKey: qk.info, queryFn: api.info, staleTime: Infinity })
 }

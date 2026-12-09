@@ -59,6 +59,7 @@ export function Setup() {
 export function Login() {
   const nav = useNavigate()
   const [pw, setPw] = useState('')
+  const [remember, setRemember] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
   useEffect(() => {
@@ -68,7 +69,7 @@ export function Login() {
   async function submit(ev: React.FormEvent) {
     ev.preventDefault()
     try {
-      await api.login(pw)
+      await api.login(pw, remember)
       nav('/', { replace: true })
     } catch (e) {
       setErr((e as Error).message)
@@ -82,9 +83,15 @@ export function Login() {
             {err}
           </div>
         )}
+        {/* 隐藏的用户名字段：让浏览器/密码管理器能把密码和账号配成一对记住 */}
+        <input name="username" autoComplete="username" value="admin" readOnly hidden />
         <Field label="密码">
-          <Input id="pw" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
+          <Input id="pw" name="password" type="password" autoComplete="current-password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
         </Field>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          保持登录（30 天）
+        </label>
         <Button type="submit" variant="primary" className="w-full">
           登录
         </Button>

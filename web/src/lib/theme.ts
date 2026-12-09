@@ -3,21 +3,46 @@ export type Theme = 'light' | 'dark' | 'system'
 const KEY = 'wfs-theme'
 
 export function getTheme(): Theme {
-  const v = localStorage.getItem(KEY)
-  return v === 'light' || v === 'dark' ? v : 'system'
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'light' || v === 'dark' ? v : 'system'
+  } catch {
+    return 'system'
+  }
+}
+
+function systemQuery(): MediaQueryList | null {
+  return window.matchMedia?.('(prefers-color-scheme: dark)') ?? null
 }
 
 function isDark(t: Theme): boolean {
-  if (t === 'system') return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
+  if (t === 'system') return systemQuery()?.matches ?? false
   return t === 'dark'
 }
 
-/** 把主题应用到 <html>（不写入存储） */
+let unwatch: (() => void) | null = null
+
+/** 把主题应用到 <html>（不写入存储）；「跟随系统」时监听系统配色变化 */
 export function applyTheme(t: Theme = getTheme()) {
-  document.documentElement.classList.toggle('dark', isDark(t))
+  unwatch?.()
+  unwatch = null
+  const apply = () => document.documentElement.classList.toggle('dark', isDark(t))
+  apply()
+  if (t === 'system') {
+    const mq = systemQuery()
+    if (mq) {
+      mq.addEventListener('change', apply)
+      unwatch = () => mq.removeEventListener('change', apply)
+    }
+  }
 }
 
 export function setTheme(t: Theme) {
-  localStorage.setItem(KEY, t)
+  try {
+    if (t === 'system') localStorage.removeItem(KEY)
+    else localStorage.setItem(KEY, t)
+  } catch {
+    // 存储不可用（隐私模式等）时仅本次生效
+  }
   applyTheme(t)
 }

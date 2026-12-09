@@ -1,35 +1,38 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api'
+import { renderPage } from '../../test-utils'
 import { AppShell } from './AppShell'
 
 beforeEach(() => {
   localStorage.clear()
   document.documentElement.classList.remove('dark')
   vi.spyOn(api, 'listTasks').mockResolvedValue([])
+  vi.spyOn(api, 'info').mockResolvedValue({ version: 'v1.2.3', nodeName: 'n', dataDir: '/d', inDocker: false, goVersion: 'go1' })
 })
 
 function setup(path = '/runs') {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<AppShell />}>
-          <Route path="*" element={<div>内容</div>} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+  return renderPage(
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route path="*" element={<div>内容</div>} />
+      </Route>
+    </Routes>,
+    path,
   )
 }
 
 describe('AppShell', () => {
-  it('侧栏依次显示 7 个导航项', async () => {
+  it('侧栏依次显示 7 个导航项，且数据/设置分组标题按序出现', async () => {
     setup()
     await screen.findByText('内容')
     const nav = screen.getByRole('navigation', { name: '主导航' })
     const labels = Array.from(nav.querySelectorAll('a')).map((a) => a.textContent)
-    expect(labels).toEqual(['概览', '任务', '版本浏览', '运行记录', '存储位置', '备份库', '通知'])
+    expect(labels).toEqual(['概览', '任务', '运行记录', '备份库', '存储位置', '通知渠道', '系统设置'])
+    const titles = Array.from(nav.querySelectorAll('[data-group-title]')).map((e) => e.textContent)
+    expect(titles).toEqual(['数据', '设置'])
   })
 
   it('当前路由项带 aria-current', async () => {
@@ -41,12 +44,34 @@ describe('AppShell', () => {
     expect(cur[0].textContent).toBe('运行记录')
   })
 
-  it('点击主题切换翻转 dark 类并写入 localStorage', async () => {
+  it('主题按 跟随系统 → 浅色 → 深色 循环，深色写入 localStorage', async () => {
     setup()
     await screen.findByText('内容')
-    const before = document.documentElement.classList.contains('dark')
-    await userEvent.click(screen.getAllByRole('button', { name: '切换主题' })[0])
-    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(!before))
-    expect(localStorage.getItem('wfs-theme')).toBe(before ? 'light' : 'dark')
+    const btn = () => screen.getAllByRole('button', { name: '切换主题' })[0]
+    await userEvent.click(btn())
+    expect(localStorage.getItem('wfs-theme')).toBe('light')
+    await userEvent.click(btn())
+    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true))
+    expect(localStorage.getItem('wfs-theme')).toBe('dark')
+    await userEvent.click(btn())
+    expect(localStorage.getItem('wfs-theme')).toBeNull()
+  })
+
+  it('侧栏显示 info 返回的版本号', async () => {
+    setup()
+    expect(await screen.findByText('v1.2.3')).toBeInTheDocument()
+  })
+
+  it('退出需确认：取消不调用 logout，确认才调用', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    setup()
+    await screen.findByText('内容')
+    await userEvent.click(screen.getAllByRole('button', { name: /退出登录/ })[0])
+    expect(await screen.findByText('确定退出登录？')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(logout).not.toHaveBeenCalled()
+    await userEvent.click(screen.getAllByRole('button', { name: /退出登录/ })[0])
+    await userEvent.click(await screen.findByRole('button', { name: '退出' }))
+    await waitFor(() => expect(logout).toHaveBeenCalledTimes(1))
   })
 })

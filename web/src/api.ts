@@ -156,6 +156,18 @@ export interface NotifyChannel {
 }
 export type NotifyChannelInput = Omit<NotifyChannel, 'id'>
 
+export interface AppInfo {
+  version: string
+  nodeName: string
+  dataDir: string
+  inDocker: boolean
+  goVersion: string
+}
+
+export interface AppSettings {
+  nodeName: string
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -200,8 +212,14 @@ async function request<T>(method: string, url: string, body?: unknown, opts?: { 
 export const api = {
   setupStatus: () => request<{ needsSetup: boolean }>('GET', '/api/setup/status'),
   setup: (password: string) => request<{ ok: boolean }>('POST', '/api/setup', { password }),
-  login: (password: string) => request<{ ok: boolean }>('POST', '/api/login', { password }),
+  login: (password: string, remember = false) => request<{ ok: boolean }>('POST', '/api/login', { password, remember }),
   logout: () => request<void>('POST', '/api/logout'),
+
+  info: () => request<AppInfo>('GET', '/api/info'),
+  getSettings: () => request<AppSettings>('GET', '/api/settings'),
+  putSettings: (s: AppSettings) => request<AppSettings>('PUT', '/api/settings', s),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('POST', '/api/settings/password', { old: oldPassword, new: newPassword }),
 
   listEndpoints: () => request<Endpoint[]>('GET', '/api/endpoints'),
   createEndpoint: (e: EndpointInput) => request<Endpoint>('POST', '/api/endpoints', e),
