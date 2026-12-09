@@ -422,3 +422,194 @@ func TestBackup_PeriodicFlush(t *testing.T) {
 		}
 	}
 }
+
+// addSourceEndpoint 在当前 store 中登记一个 rclone local 源端点（路径 dir），返回它。
+func addSourceEndpoint(t *testing.T, dir string) endpoint.Endpoint {
+	t.Helper()
+	ep := endpoint.Endpoint{ID: "srcep", Name: "源端点", Kind: endpoint.KindLocal, Path: dir}
+	if err := curStore.Load().PutEndpoint(context.Background(), ep); err != nil {
+		t.Fatalf("PutEndpoint: %v", err)
+	}
+	return ep
+}
+
+func remoteTask(ep endpoint.Endpoint, sub string) store.Task {
+	tk := task(sub)
+	tk.SourceEndpointID = ep.ID
+	return tk
+}
+
+func TestSourceKey(t *testing.T) {
+	abs, _ := filepath.Abs("rel/dir")
+	if got := SourceKey(store.Task{SourcePath: "rel/dir"}, nil); got != abs {
+		t.Errorf("local SourceKey = %q, want %q", got, abs)
+	}
+	ep := &endpoint.Endpoint{ID: "e1", Name: "n"}
+	for in, want := range map[string]string{"": "e1:/", "a/b/": "e1:/a/b", "/a//b": "e1:/a/b"} {
+		if got := SourceKey(store.Task{SourceEndpointID: "e1", SourcePath: in}, ep); got != want {
+			t.Errorf("SourceKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBackup_RemoteSource(t *testing.T) {
+	m := newManager(t)
+	dir := t.TempDir()
+	payload := strings.Repeat("remote-data-", 5000)
+	writeFile(t, filepath.Join(dir, "data", "x.txt"), payload)
+	writeFile(t, filepath.Join(dir, "data", "sub", "y.txt"), "yy")
+	writeFile(t, filepath.Join(dir, "other.txt"), "not in source")
+	ep := addSourceEndpoint(t, dir)
+	tk := remoteTask(ep, "data")
+
+	res := RunWith(context.Background(), m, tk, testRepo, RunOptions{}, nil)
+	if res.Status != StatusSuccess || res.Err != nil {
+		t.Fatalf("Status = %q, Err = %v", res.Status, res.Err)
+	}
+	if res.Files != 2 || res.Bytes != int64(len(payload)+2) {
+		t.Errorf("Files/Bytes = %d/%d", res.Files, res.Bytes)
+	}
+	mans := listSnapshots(t, m, SourceKey(tk, &ep))
+	if len(mans) != 1 || string(mans[0].ID) != res.SnapshotID {
+		t.Fatalf("snapshots = %d (id %q)", len(mans), res.SnapshotID)
+	}
+	r, _, err := browse.OpenFile(context.Background(), m, testRepo, res.SnapshotID, "x.txt")
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	defer r.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := h.Sum(nil), sha256.Sum256([]byte(payload)); !bytes.Equal(got, want[:]) {
+		t.Errorf("x.txt sha256 = %x, want %x", got, want)
+	}
+
+	// 第二次运行为增量：文件元数据未变，应全部命中缓存。
+	res = RunWith(context.Background(), m, tk, testRepo, RunOptions{}, nil)
+	if res.Status != StatusSuccess {
+		t.Fatalf("run2: %q %v", res.Status, res.Err)
+	}
+	mans = listSnapshots(t, m, SourceKey(tk, &ep))
+	if len(mans) != 2 || mans[1].Stats.CachedFiles != 2 {
+		t.Errorf("run2 snapshots = %d, CachedFiles = %d", len(mans), mans[len(mans)-1].Stats.CachedFiles)
+	}
+}
+
+func TestBackup_RemoteSourceEmptyFails(t *testing.T) {
+	m := newManager(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ep := addSourceEndpoint(t, dir)
+	tk := remoteTask(ep, "data")
+	res := RunWith(context.Background(), m, tk, testRepo, RunOptions{}, nil)
+	if res.Status != StatusFailed || !errors.Is(res.Err, ErrSourceEmpty) {
+		t.Fatalf("Status = %q, Err = %v", res.Status, res.Err)
+	}
+	if n := len(listSnapshots(t, m, SourceKey(tk, &ep))); n != 0 {
+		t.Errorf("snapshots = %d, want 0", n)
+	}
+
+	// 不存在的子路径同样失败。
+	res = RunWith(context.Background(), m, remoteTask(ep, "missing"), testRepo, RunOptions{}, nil)
+	if res.Status != StatusFailed || res.Err == nil {
+		t.Fatalf("missing: Status = %q, Err = %v", res.Status, res.Err)
+	}
+	// 未知的源端点失败。
+	tk.SourceEndpointID = "no-such"
+	if res := RunWith(context.Background(), m, tk, testRepo, RunOptions{}, nil); res.Status != StatusFailed || res.Err == nil {
+		t.Fatalf("unknown ep: Status = %q, Err = %v", res.Status, res.Err)
+	}
+}
+
+// makeFiles 在 dir/f 下写 n 个小文件。
+func makeFiles(t *testing.T, dir string, n int) {
+	t.Helper()
+	d := filepath.Join(dir, "f")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		if err := os.WriteFile(filepath.Join(d, strconv.Itoa(i)), []byte(strconv.Itoa(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// shrinkTo 删除 dir/f 下编号 >= keep 的文件。
+func shrinkTo(t *testing.T, dir string, keep, total int) {
+	t.Helper()
+	for i := keep; i < total; i++ {
+		if err := os.Remove(filepath.Join(dir, "f", strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBackup_ShrinkGuardBlocks(t *testing.T) {
+	m := newManager(t)
+	src := t.TempDir()
+	makeFiles(t, src, 1200)
+	if res := Run(context.Background(), m, task(src), testRepo, nil); res.Status != StatusSuccess {
+		t.Fatalf("run1: %q %v", res.Status, res.Err)
+	}
+	shrinkTo(t, src, 50, 1200)
+
+	res := Run(context.Background(), m, task(src), testRepo, nil)
+	if res.Status != StatusBlocked || res.Err != nil {
+		t.Fatalf("run2 Status = %q, Err = %v", res.Status, res.Err)
+	}
+	if res.SnapshotID != "" {
+		t.Errorf("blocked run SnapshotID = %q", res.SnapshotID)
+	}
+	for _, s := range []string{"1200", "50"} {
+		if !strings.Contains(res.Message, s) {
+			t.Errorf("Message %q lacks %s", res.Message, s)
+		}
+	}
+	if n := len(listSnapshots(t, m, src)); n != 1 {
+		t.Errorf("snapshots = %d, want 1", n)
+	}
+}
+
+func TestBackup_ShrinkGuardSkipped(t *testing.T) {
+	m := newManager(t)
+	src := t.TempDir()
+	makeFiles(t, src, 1200)
+	if res := Run(context.Background(), m, task(src), testRepo, nil); res.Status != StatusSuccess {
+		t.Fatalf("run1: %q %v", res.Status, res.Err)
+	}
+	shrinkTo(t, src, 50, 1200)
+
+	res := RunWith(context.Background(), m, task(src), testRepo, RunOptions{SkipGuard: true}, nil)
+	if res.Status != StatusSuccess || res.SnapshotID == "" {
+		t.Fatalf("run2 Status = %q, Err = %v", res.Status, res.Err)
+	}
+	if res.Files != 50 {
+		t.Errorf("Files = %d, want 50", res.Files)
+	}
+	if n := len(listSnapshots(t, m, src)); n != 2 {
+		t.Errorf("snapshots = %d, want 2", n)
+	}
+}
+
+func TestBackup_ShrinkGuardSmallPrev(t *testing.T) {
+	m := newManager(t)
+	src := t.TempDir()
+	makeFiles(t, src, 900)
+	if res := Run(context.Background(), m, task(src), testRepo, nil); res.Status != StatusSuccess {
+		t.Fatalf("run1: %q %v", res.Status, res.Err)
+	}
+	shrinkTo(t, src, 50, 900)
+
+	res := Run(context.Background(), m, task(src), testRepo, nil)
+	if res.Status != StatusSuccess {
+		t.Fatalf("run2 Status = %q, Err = %v", res.Status, res.Err)
+	}
+	if n := len(listSnapshots(t, m, src)); n != 2 {
+		t.Errorf("snapshots = %d, want 2", n)
+	}
+}

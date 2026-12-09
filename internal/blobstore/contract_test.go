@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,8 +275,9 @@ func TestContract_WebDAVSharded(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer st.Close(context.Background())
-	if _, ok := st.(*shardedStorage); !ok {
-		t.Fatalf("webdav endpoint storage = %T, want *shardedStorage", st)
+	// sharded 存储外面套了 retrying 包装，不能再断言具体类型，改看 DisplayName。
+	if _, native := st.(*nativeStorage); native || !strings.HasPrefix(st.DisplayName(), "wfs-rclone:") {
+		t.Fatalf("webdav endpoint storage = %T (%s), want retrying-wrapped sharded storage", st, st.DisplayName())
 	}
 	runContract(t, st, true)
 

@@ -3,6 +3,7 @@ import { Layout } from './components/Layout'
 import { Login, Setup } from './pages/Auth'
 import { Endpoints } from './pages/Endpoints'
 import { Browse } from './pages/Browse'
+import { Notify } from './pages/Notify'
 import { Overview } from './pages/Overview'
 import { Runs } from './pages/Runs'
 import { Repos } from './pages/Repos'
@@ -21,6 +22,7 @@ export default function App() {
           <Route path="endpoints" element={<Endpoints />} />
           <Route path="runs" element={<Runs />} />
           <Route path="browse" element={<Browse />} />
+          <Route path="notify" element={<Notify />} />
         </Route>
       </Routes>
     </BrowserRouter>

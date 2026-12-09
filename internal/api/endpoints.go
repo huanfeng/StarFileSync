@@ -94,7 +94,8 @@ func (s *Server) createEndpoint(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updateEndpoint(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := s.d.Store.GetEndpoint(r.Context(), id); err != nil {
+	old, err := s.d.Store.GetEndpoint(r.Context(), id)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -108,6 +109,19 @@ func (s *Server) updateEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// 被引用的端点不能改变指向的位置：已保存任务/仓库的重叠校验是基于原位置做的，
+	// 改了位置可能让镜像目标与源或仓库重叠（镜像会删掉仓库文件）。凭据等仍可修改。
+	if locationChanged(old, e) {
+		used, err := s.endpointReferenced(r.Context(), id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if used {
+			writeErr(w, &conflict{"端点已被仓库或任务使用，不能修改类型或位置（路径、地址、主机）；只能修改名称、凭据等其它参数"})
+			return
+		}
+	}
 	if err := s.d.Store.PutEndpoint(r.Context(), e); err != nil {
 		writeErr(w, err)
 		return
@@ -117,6 +131,7 @@ func (s *Server) updateEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.clearRetentionFailures()
 	s.d.Runner.Reload()
 	writeJSON(w, 200, toEndpointDTO(got))
 }
@@ -126,20 +141,26 @@ func (s *Server) deleteEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.clearRetentionFailures()
 	s.d.Runner.Reload()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// probeEndpoint 总是返回 200：{ok, error}，连通性失败不是 API 错误。
+// probeEndpoint 总是返回 200：{ok, error, note?}，连通性失败不是 API 错误。
 func (s *Server) probeEndpoint(w http.ResponseWriter, r *http.Request) {
 	e, err := s.d.Store.GetEndpoint(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if err := endpoint.Probe(r.Context(), e); err != nil {
+	note, err := endpoint.Probe(r.Context(), e)
+	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "error": ""})
+	resp := map[string]any{"ok": true, "error": ""}
+	if note != "" {
+		resp["note"] = note // 如「目录尚不存在，首次使用时会自动创建」
+	}
+	writeJSON(w, 200, resp)
 }

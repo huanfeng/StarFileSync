@@ -193,6 +193,15 @@ func (m *Manager) Open(ctx context.Context, repoID string) (repo.Repository, err
 	return rep, nil
 }
 
+// Endpoint 返回 store 中 id 对应的端点（含凭据），供备份打开远端源使用。
+func (m *Manager) Endpoint(ctx context.Context, id string) (endpoint.Endpoint, error) {
+	e, err := m.st.GetEndpoint(ctx, id)
+	if err != nil {
+		return e, fmt.Errorf("repomgr: get endpoint %q: %w", id, err)
+	}
+	return e, nil
+}
+
 // Disconnect 删除仓库在本机的记录、kopia 配置文件和缓存，绝不删除远端数据。
 // 仓库仍被任务引用时返回 store.ErrInUse，什么也不删。
 func (m *Manager) Disconnect(ctx context.Context, repoID string) error {

@@ -9,6 +9,7 @@ const nav = [
   { to: '/endpoints', label: '端点' },
   { to: '/runs', label: '运行记录' },
   { to: '/browse', label: '浏览' },
+  { to: '/notify', label: '通知' },
 ]
 
 export function Layout() {

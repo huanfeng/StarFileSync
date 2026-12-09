@@ -193,7 +193,9 @@ export function Browse() {
     setSnap(null)
     setSnaps([])
     setErr(null)
-    if (id) api.listSnapshots(id).then(setSnaps).catch((e) => setErr(e.message))
+    // 带任务上下文（?task=<id>）时按任务过滤快照
+    const taskId = new URLSearchParams(location.search).get('task') ?? undefined
+    if (id) api.listSnapshots(id, taskId).then(setSnaps).catch((e) => setErr(e.message))
   }
 
   return (

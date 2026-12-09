@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kopia/kopia/repo/blob"
+	"github.com/kopia/kopia/repo/blob/retrying"
 	"github.com/kopia/kopia/repo/blob/sharded"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/operations"
@@ -29,10 +30,12 @@ func newShardedStorage(ctx context.Context, f fs.Fs, opts Options, isCreate bool
 			return nil, fmt.Errorf("blobstore: create repository directory: %w", err)
 		}
 	}
-	return &shardedStorage{
+	// 与 kopia 官方 webdav 后端一样，外面套一层重试：网络文件系统偶发的瞬时错误
+	// 会被指数退避重试，ErrBlobNotFound 等语义错误不重试。
+	return retrying.NewWrapper(&shardedStorage{
 		Storage: sharded.New(&rcloneImpl{f: f}, "", sharded.Options{DirectoryShards: []int{3, 3}}, isCreate),
 		base:    base{f: f, opts: opts},
-	}, nil
+	}), nil
 }
 
 // rcloneImpl 实现 sharded.Impl。路径相对于 fs 根，以 "/" 分隔。

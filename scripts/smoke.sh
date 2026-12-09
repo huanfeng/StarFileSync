@@ -14,6 +14,7 @@ PORT="${SMOKE_PORT:-$((20000 + RANDOM % 20000))}"
 BASE="http://127.0.0.1:$PORT"
 JAR="$TMP/cookies"
 PID=""
+HOOK_PID=""
 
 cleanup() {
   local rc=$?
@@ -23,6 +24,7 @@ cleanup() {
     kill "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
   fi
+  if [ -n "$HOOK_PID" ]; then kill "$HOOK_PID" 2>/dev/null || true; wait "$HOOK_PID" 2>/dev/null || true; fi
   rm -rf "$TMP"
   [ $rc -ne 0 ] && echo "SMOKE FAILED (rc=$rc)" >&2
   exit $rc
@@ -31,7 +33,7 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-mkdir -p "$TMP/data" "$TMP/src/sub" "$TMP/repo"
+mkdir -p "$TMP/data" "$TMP/src/sub" "$TMP/repo" "$TMP/msrc" "$TMP/mdst"
 echo "hello wfs" >"$TMP/src/a.txt"
 echo "nested file" >"$TMP/src/sub/b.txt"
 head -c 200000 /dev/urandom >"$TMP/src/c.bin"
@@ -40,14 +42,18 @@ chmod 644 "$TMP"/src/a.txt "$TMP"/src/sub/b.txt "$TMP"/src/c.bin
 
 # 容器内/进程内看到的路径
 if [ "$MODE" = docker ]; then
-  SRC_PATH=/src; REPO_PATH=/repo
+  SRC_PATH=/src; REPO_PATH=/repo; MSRC_PATH=/msrc; MDST_PATH=/mdst
+  HOOK_HOST=host.docker.internal; HOOK_BIND=0.0.0.0
   # 以宿主 uid 运行，避免挂载目录里产生无法清理的他人属主文件
   docker run -d --name "$NAME" --user "$(id -u):$(id -g)" \
     -p "127.0.0.1:$PORT:8730" \
+    --add-host=host.docker.internal:host-gateway \
     -v "$TMP/data:/data" -v "$TMP/src:/src:ro" -v "$TMP/repo:/repo" \
+    -v "$TMP/msrc:/msrc:ro" -v "$TMP/mdst:/mdst" \
     wind-filesync:dev >/dev/null
 else
-  SRC_PATH="$TMP/src"; REPO_PATH="$TMP/repo"
+  SRC_PATH="$TMP/src"; REPO_PATH="$TMP/repo"; MSRC_PATH="$TMP/msrc"; MDST_PATH="$TMP/mdst"
+  HOOK_HOST=127.0.0.1; HOOK_BIND=127.0.0.1
   [ -x "$ROOT/bin/wfs" ] || fail "缺少 bin/wfs，请先 make build"
   "$ROOT/bin/wfs" --data-dir "$TMP/data" --listen "127.0.0.1:$PORT" >"$TMP/wfs.log" 2>&1 &
   PID=$!
@@ -115,5 +121,82 @@ OUT=$("$TMP/kopia" snapshot list --all --config-file "$TMP/k.config" 2>&1)
 echo "$OUT"
 echo "$OUT" | grep -q "$SRC_PATH" || fail "kopia 未列出 $SRC_PATH 的快照"
 "$TMP/kopia" repo disconnect --config-file "$TMP/k.config" >/dev/null 2>&1 || true
+
+# 等任务的运行记录数达到 $2 且最新一条已结束，输出其状态。
+wait_run() { # taskId expectedRunCount
+  local st=""
+  for i in $(seq 1 120); do
+    st=$(curl_j GET "/api/runs?task=$1" | jget "(lambda d: d[0]['status'] if len(d)>=$2 and d[0]['status']!='running' else '')(d)")
+    [ -n "$st" ] && { echo "$st"; return 0; }
+    sleep 0.5
+  done
+  echo "timeout"; return 1
+}
+count_files() { find "$1" -type f -not -path '*/.wfs-trash/*' | wc -l; }
+
+echo "== 镜像：本机目录 → 本机目录"
+for i in $(seq 1 100); do echo "file $i" >"$TMP/msrc/f$i.txt"; done
+chmod 755 "$TMP/msrc" "$TMP/mdst"; chmod 644 "$TMP"/msrc/*.txt
+MEP=$(curl_j POST /api/endpoints "{\"name\":\"mirror-dst\",\"kind\":\"local\",\"path\":\"$MDST_PATH\"}" | jget 'd["id"]')
+MTASK=$(curl_j POST /api/tasks "{\"name\":\"m1\",\"mode\":\"mirror\",\"sourcePath\":\"$MSRC_PATH\",\"mirrorTargets\":[{\"endpointId\":\"$MEP\",\"subPath\":\"\"}],\"schedule\":{\"kind\":\"manual\"},\"excludes\":[],\"enabled\":true}" | jget 'd["id"]')
+curl_j POST "/api/tasks/$MTASK/run" >/dev/null
+st=$(wait_run "$MTASK" 1); [ "$st" = success ] || fail "首次镜像应为 success，实际 '$st'"
+[ "$(count_files "$TMP/mdst")" = 100 ] || fail "镜像目标应有 100 个文件，实际 $(count_files "$TMP/mdst")"
+cmp "$TMP/msrc/f7.txt" "$TMP/mdst/f7.txt" || fail "镜像内容不一致"
+
+echo "== 镜像删除防护：删 60% 源文件 → blocked，目标不变"
+for i in $(seq 1 60); do rm -f "$TMP/msrc/f$i.txt"; done
+curl_j POST "/api/tasks/$MTASK/run" >/dev/null
+st=$(wait_run "$MTASK" 2); [ "$st" = blocked ] || fail "删除 60% 后应为 blocked，实际 '$st'"
+[ "$(count_files "$TMP/mdst")" = 100 ] || fail "blocked 后目标应保持 100 个文件，实际 $(count_files "$TMP/mdst")"
+[ "$(curl_j GET /api/status | jget "[x for x in d if x['taskId']=='$MTASK'][0]['blocked']")" = True ] || fail "status.blocked 应为 true"
+
+echo "== confirm → 目标同步"
+curl_j POST "/api/tasks/$MTASK/confirm" >/dev/null
+st=$(wait_run "$MTASK" 3); [ "$st" = success ] || fail "confirm 后应为 success，实际 '$st'"
+[ "$(count_files "$TMP/mdst")" = 40 ] || fail "confirm 后目标应有 40 个文件，实际 $(count_files "$TMP/mdst")"
+[ ! -e "$TMP/mdst/f1.txt" ] && [ -e "$TMP/mdst/f100.txt" ] || fail "confirm 后目标内容不对"
+
+echo "== Webhook 通知"
+cat >"$TMP/hook.py" <<'PY'
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+out = sys.argv[3]
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length', 0))
+        with open(out, 'ab') as f:
+            f.write(self.rfile.read(n) + b'\n')
+        self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+    def log_message(self, *a): pass
+HTTPServer((sys.argv[1], int(sys.argv[2])), H).serve_forever()
+PY
+HOOK_PORT=$((PORT + 1))
+: >"$TMP/hook.log"
+python3 "$TMP/hook.py" "$HOOK_BIND" "$HOOK_PORT" "$TMP/hook.log" &
+HOOK_PID=$!
+for i in $(seq 1 50); do # 轮询接收端端口就绪
+  (exec 3<>"/dev/tcp/127.0.0.1/$HOOK_PORT") 2>/dev/null && break
+  sleep 0.1
+  [ "$i" = 50 ] && fail "Webhook 接收端未启动"
+done
+curl_j POST /api/notify/channels "{\"name\":\"hook\",\"kind\":\"webhook\",\"url\":\"http://$HOOK_HOST:$HOOK_PORT/hook\",\"mode\":\"every\",\"throttleMinutes\":0,\"digestAt\":\"\",\"notifyRecovery\":false,\"enabled\":true}" >/dev/null
+# 备份任务的源目录不存在 → 运行失败
+BAD=$(curl_j POST /api/tasks "{\"name\":\"bad\",\"sourcePath\":\"$SRC_PATH/no-such-dir\",\"targetRepoIds\":[\"$REPO\"],\"schedule\":{\"kind\":\"manual\"},\"excludes\":[],\"retention\":null,\"enabled\":true}" | jget 'd["id"]')
+curl_j POST "/api/tasks/$BAD/run" >/dev/null
+st=$(wait_run "$BAD" 1); [ "$st" = failed ] || fail "不存在的源应为 failed，实际 '$st'"
+for i in $(seq 1 40); do [ -s "$TMP/hook.log" ] && break; sleep 0.5; done
+[ -s "$TMP/hook.log" ] || fail "Webhook 接收端未收到通知"
+python3 - "$TMP/hook.log" "$BAD" <<'PY' || fail "Webhook 请求体不符合预期"
+import sys, json
+bodies = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+b = bodies[0]
+assert b["event"] == "run_finished", b
+assert b["task"]["id"] == sys.argv[2] and b["task"]["name"] == "bad" and b["task"]["mode"] == "backup", b
+assert b["target"]["kind"] == "repo", b
+assert b["status"] == "failed", b
+for k in ("message", "startedAt", "finishedAt", "files", "bytes", "errorCount"):
+    assert k in b, (k, b)
+PY
 
 echo "SMOKE OK"

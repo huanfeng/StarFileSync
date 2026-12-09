@@ -15,13 +15,20 @@ afterEach(() => {
 const task = {
   id: 't1',
   name: '文档备份',
+  mode: 'backup' as const,
+  sourceEndpointId: '',
   sourcePath: '/src',
   targetRepoIds: ['r1'],
+  mirrorTargets: [],
+  mirror: { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 },
+  watch: false,
   schedule: { kind: 'manual' as const },
   excludes: [],
   retention: null,
   enabled: true,
 }
+
+const idle = { blocked: false, blockedMessage: '', watchDegraded: false, mirrorProgress: null }
 
 describe('Overview', () => {
   it('运行中显示进度并每 2 秒轮询', async () => {
@@ -35,6 +42,7 @@ describe('Overview', () => {
         progress: { hashedFiles: 12, hashedBytes: 2048, uploadedBytes: 1024, currentPath: '/src/a.txt' },
         lastStatus: '',
         lastFinished: null,
+        ...idle,
       },
     ])
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -50,6 +58,39 @@ describe('Overview', () => {
   })
 })
 
+describe('Overview blocked', () => {
+  const blockedStatus = {
+    taskId: 't1', running: false, pending: false, nextRun: null, progress: null,
+    lastStatus: 'blocked', lastFinished: null, ...idle, blocked: true, blockedMessage: '将删除 80 个文件',
+  }
+  it('blocked 显示待确认和原因，确认后调用 confirm', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([blockedStatus])
+    const confirmTask = vi.spyOn(api, 'confirmTask').mockResolvedValue({ ok: true })
+    const dlg = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<Overview />)
+    expect(await screen.findByText('待确认')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '确认执行一次' }))
+    expect(dlg).toHaveBeenCalledWith('将跳过一次防护直接执行：将删除 80 个文件。确定？')
+    expect(confirmTask).toHaveBeenCalledWith('t1')
+  })
+  it('取消确认对话框不调用 confirm', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([blockedStatus])
+    const confirmTask = vi.spyOn(api, 'confirmTask').mockResolvedValue({ ok: true })
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '确认执行一次' }))
+    expect(confirmTask).not.toHaveBeenCalled()
+  })
+  it('监听降级时显示提示', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([{ ...blockedStatus, blocked: false, lastStatus: '', watchDegraded: true }])
+    render(<Overview />)
+    expect(await screen.findByText(/文件监听已降级/)).toBeInTheDocument()
+  })
+})
+
 describe('Runs', () => {
   it('partial 行可展开查看 FailedPaths', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([task])
@@ -58,6 +99,7 @@ describe('Runs', () => {
         id: 1,
         taskId: 't1',
         repoId: 'r1',
+        targetKind: 'repo' as const,
         status: 'partial',
         startedAt: '2026-01-01T00:00:00Z',
         finishedAt: '2026-01-01T00:01:00Z',
@@ -71,6 +113,7 @@ describe('Runs', () => {
     ])
     render(<Runs />)
     expect(await screen.findByText('部分成功')).toBeInTheDocument()
+    expect(screen.getByText('仓库')).toBeInTheDocument()
     expect(screen.queryByText('/src/bad.bin')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '详情' }))
     expect(screen.getByText('/src/bad.bin')).toBeInTheDocument()

@@ -18,6 +18,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/api"
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
 	"github.com/huanfeng/wind-filesync/internal/config"
+	"github.com/huanfeng/wind-filesync/internal/notify"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/runner"
 	"github.com/huanfeng/wind-filesync/internal/store"
@@ -65,10 +66,14 @@ func run() error {
 	defer stop()
 
 	rn := runner.New(st, mgr, time.Now)
+	nt := notify.New(st, notify.DefaultSenders(), time.Now)
+	nt.SetNodeName(cfg.NodeName)
+	nt.Start(ctx)
+	rn.Subscribe(nt.Handle)
 	rn.Start(ctx)
 
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, NodeName: cfg.NodeName}).Handler())
+	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName}).Handler())
 	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{
@@ -92,6 +97,7 @@ func run() error {
 
 	// 先停调度并等待运行中的备份退出，再关闭 HTTP 与存储。
 	rn.Wait()
+	nt.Wait()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {

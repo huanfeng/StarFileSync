@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type Repo, type Schedule, type Task, type TaskInput } from '../api'
+import { api, type Endpoint, type Repo, type Schedule, type Task, type TaskInput } from '../api'
 import { TaskForm } from '../components/TaskForm'
 import { btnCls, dangerBtnCls, ErrorBox, PageHeader, primaryBtnCls } from '../components/ui'
 
@@ -23,15 +23,17 @@ function describeSchedule(s: Schedule): string {
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [repos, setRepos] = useState<Repo[]>([])
+  const [endpoints, setEndpoints] = useState<Endpoint[]>([])
   const [editing, setEditing] = useState<Task | 'new' | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
 
   const load = useCallback(() => {
-    Promise.all([api.listTasks(), api.listRepos()])
-      .then(([t, r]) => {
+    Promise.all([api.listTasks(), api.listRepos(), api.listEndpoints()])
+      .then(([t, r, e]) => {
         setTasks(t)
         setRepos(r)
+        setEndpoints(e)
       })
       .catch((e) => setErr(e.message))
   }, [])
@@ -68,6 +70,12 @@ export function Tasks() {
   }
 
   const repoName = (id: string) => repos.find((r) => r.id === id)?.name ?? id
+  const endpointName = (id: string) => endpoints.find((e) => e.id === id)?.name ?? id
+  const sourceLabel = (t: Task) => (t.sourceEndpointId ? `${endpointName(t.sourceEndpointId)}:/${t.sourcePath}` : t.sourcePath)
+  const targetLabel = (t: Task) =>
+    t.mode === 'mirror'
+      ? t.mirrorTargets.map((m) => `${endpointName(m.endpointId)}:/${m.subPath}`).join('、')
+      : t.targetRepoIds.map(repoName).join('、')
 
   if (editing) {
     return (
@@ -77,6 +85,7 @@ export function Tasks() {
           key={editing === 'new' ? 'new' : editing.id}
           initial={editing === 'new' ? undefined : editing}
           repos={repos}
+          endpoints={endpoints}
           onSubmit={save}
           onCancel={() => {
             setEditing(null)
@@ -106,8 +115,9 @@ export function Tasks() {
           <thead className="bg-gray-50 text-left text-gray-600">
             <tr>
               <th className="p-2">名称</th>
+              <th className="p-2">模式</th>
               <th className="p-2">源路径</th>
-              <th className="p-2">目标仓库</th>
+              <th className="p-2">目标</th>
               <th className="p-2">调度</th>
               <th className="p-2">操作</th>
             </tr>
@@ -119,8 +129,9 @@ export function Tasks() {
                   {t.name}
                   {!t.enabled && <span className="ml-1 text-xs text-gray-400">（已停用）</span>}
                 </td>
-                <td className="p-2 font-mono">{t.sourcePath}</td>
-                <td className="p-2">{t.targetRepoIds.map(repoName).join('、')}</td>
+                <td className="p-2">{t.mode === 'mirror' ? '镜像' : '备份'}</td>
+                <td className="p-2 font-mono">{sourceLabel(t)}</td>
+                <td className="p-2">{targetLabel(t)}</td>
                 <td className="p-2">{describeSchedule(t.schedule)}</td>
                 <td className="p-2">
                   <div className="flex gap-2">

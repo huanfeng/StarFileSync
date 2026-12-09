@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,20 +35,84 @@ func (s *Server) toRepoDTO(ctx context.Context, r store.Repo) repoDTO {
 		RetentionWarning: s.retentionWarning(ctx, r.ID)}
 }
 
+const (
+	retentionCheckTimeout = 3 * time.Second // 单个仓库检查最长等待
+	retentionFailTTL      = 5 * time.Minute // 检查失败（含超时）后不再重试的时间
+)
+
+// retentionEntry 是 globalForever 缓存的值：成功结果长期有效；失败结果只缓存到 failUntil；
+// checking 表示已有一次检查在途（同一仓库同时只允许一个）。
+type retentionEntry struct {
+	forever   bool
+	failed    bool
+	checking  bool
+	failUntil time.Time
+}
+
+// clearRetentionFailures 丢弃失败缓存与（可能已超时的）在途标记之外的失败条目。
+// 端点或仓库变化后调用，让下一次列出时重新检查。成功结果与仓库内容有关而非端点，保留。
+func (s *Server) clearRetentionFailures() {
+	s.globalForever.Range(func(k, v any) bool {
+		if v.(retentionEntry).failed {
+			s.globalForever.Delete(k)
+		}
+		return true
+	})
+}
+
 // retentionWarning 报告仓库全局保留策略是否不是永久保留。结果按仓库缓存（进程内），
-// 避免每次列出仓库都打开所有仓库；读取失败时不告警也不缓存，下次再试。
+// 避免每次列出仓库都打开所有仓库。远端不可达时每次检查最多等 3 秒，
+// 失败按「不告警」缓存 5 分钟；同一仓库同时只有一个检查在途，其余请求按不告警返回。
 // 用 kopia CLI 改了全局策略后，重启 wfs 或重新连接仓库即可刷新。
 func (s *Server) retentionWarning(ctx context.Context, repoID string) bool {
-	if v, ok := s.globalForever.Load(repoID); ok {
-		return !v.(bool)
+	checking := retentionEntry{checking: true}
+	v, loaded := s.globalForever.LoadOrStore(repoID, checking)
+	if loaded {
+		e := v.(retentionEntry)
+		switch {
+		case e.checking:
+			return false
+		case !e.failed:
+			return !e.forever
+		case time.Now().Before(e.failUntil):
+			return false
+		}
+		// 失败缓存已过期：抢占检查权，抢不到说明别人已经在查。
+		if !s.globalForever.CompareAndSwap(repoID, v, checking) {
+			return false
+		}
 	}
-	forever, err := s.d.Repos.GlobalRetentionIsForever(ctx, repoID)
-	if err != nil {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retentionCheckTimeout)
+	type result struct {
+		forever bool
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		defer cancel()
+		f, err := s.d.Repos.GlobalRetentionIsForever(cctx, repoID)
+		ch <- result{f, err}
+		if err == nil { // 即使调用方已超时放弃，迟到的成功结果仍可写入缓存
+			if cur, ok := s.globalForever.Load(repoID); ok && cur.(retentionEntry).failed {
+				s.globalForever.CompareAndSwap(repoID, cur, retentionEntry{forever: f})
+			}
+		}
+	}()
+	fail := func(err error) bool {
 		slog.Warn("api: check global retention", "repo", repoID, "err", err)
+		s.globalForever.Store(repoID, retentionEntry{failed: true, failUntil: time.Now().Add(retentionFailTTL)})
 		return false
 	}
-	s.globalForever.Store(repoID, forever)
-	return !forever
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return fail(res.err)
+		}
+		s.globalForever.Store(repoID, retentionEntry{forever: res.forever})
+		return !res.forever
+	case <-time.After(retentionCheckTimeout):
+		return fail(context.DeadlineExceeded)
+	}
 }
 
 type repoReq struct {
@@ -64,10 +129,19 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out := make([]repoDTO, 0, len(list))
-	for _, x := range list {
-		out = append(out, s.toRepoDTO(r.Context(), x))
+	// 并行检查，最多 4 个并发；不可达仓库各自最多等 3 秒并缓存失败。
+	out := make([]repoDTO, len(list))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, x := range list {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			out[i] = s.toRepoDTO(r.Context(), x)
+		}()
 	}
+	wg.Wait()
 	writeJSON(w, 200, out)
 }
 
@@ -89,12 +163,20 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badf("mode must be \"create\" or \"connect\""))
 		return
 	}
-	if _, err := s.d.Store.GetEndpoint(r.Context(), req.EndpointID); err != nil {
+	ep, err := s.d.Store.GetEndpoint(r.Context(), req.EndpointID)
+	if err != nil {
 		writeErr(w, badf("endpoint %q does not exist", req.EndpointID))
 		return
 	}
+	// 仓库不能落在镜像目标里（或包含镜像目标）：镜像运行会删除目标端多出的文件。
+	if t, ok, err := s.mirrorTargetOverlapping(r.Context(), locationOf(ep, req.SubPath)); err != nil {
+		writeErr(w, err)
+		return
+	} else if ok {
+		writeErr(w, badf("仓库位置与镜像任务「%s」的镜像目标重叠，镜像运行会删除仓库文件", t.Name))
+		return
+	}
 	repo := store.Repo{ID: uuid.NewString(), Name: req.Name, EndpointID: req.EndpointID, SubPath: req.SubPath, Password: req.Password}
-	var err error
 	if req.Mode == "create" {
 		err = s.d.Repos.Create(r.Context(), repo)
 	} else {

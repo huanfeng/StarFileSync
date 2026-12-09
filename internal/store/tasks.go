@@ -16,7 +16,39 @@ type Retention struct {
 	KeepMonthly int `json:"keep_monthly"`
 }
 
-// Task 是一个备份任务。
+// Mode 是任务模式。
+type Mode string
+
+const (
+	ModeBackup Mode = "backup"
+	ModeMirror Mode = "mirror"
+)
+
+// MirrorTarget 是镜像目标：端点加子路径。
+type MirrorTarget struct {
+	EndpointID string `json:"endpointId"`
+	SubPath    string `json:"subPath"`
+}
+
+// MirrorOptions 是镜像防灾选项；零值字段由 WithDefaults 补默认。
+type MirrorOptions struct {
+	DeleteMinFiles int     `json:"deleteMinFiles"`
+	DeleteRatio    float64 `json:"deleteRatio"`
+	TrashDays      int     `json:"trashDays"` // 0 = 关闭回收站
+}
+
+// WithDefaults 返回补全默认值（50 / 0.10）后的副本。
+func (o MirrorOptions) WithDefaults() MirrorOptions {
+	if o.DeleteMinFiles == 0 {
+		o.DeleteMinFiles = 50
+	}
+	if o.DeleteRatio == 0 {
+		o.DeleteRatio = 0.10
+	}
+	return o
+}
+
+// Task 是一个备份或镜像任务。
 type Task struct {
 	ID            string        `json:"id"`
 	Name          string        `json:"name"`
@@ -26,18 +58,38 @@ type Task struct {
 	Excludes      []string      `json:"excludes"` // gitignore 风格
 	Retention     *Retention    `json:"retention"`
 	Enabled       bool          `json:"enabled"`
+
+	Mode Mode `json:"mode"` // 空按 backup
+	// SourceEndpointID 为空表示本机路径 SourcePath；非空时 SourcePath 是该端点下的子路径。
+	SourceEndpointID string         `json:"source_endpoint_id"`
+	MirrorTargets    []MirrorTarget `json:"mirror_targets"`
+	Mirror           MirrorOptions  `json:"mirror"`
+	Watch            bool           `json:"watch"`
 }
 
-const taskCols = `id, name, source_path, target_repo_ids, schedule, excludes, retention, enabled`
+const taskCols = `id, name, source_path, target_repo_ids, schedule, excludes, retention, enabled,
+	mode, source_endpoint_id, mirror_targets, mirror_options, watch`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	var targets, sched, excl, ret string
-	var en int
-	if err := sc.Scan(&t.ID, &t.Name, &t.SourcePath, &targets, &sched, &excl, &ret, &en); err != nil {
+	var targets, sched, excl, ret, mode, mt, mo string
+	var en, watch int
+	if err := sc.Scan(&t.ID, &t.Name, &t.SourcePath, &targets, &sched, &excl, &ret, &en,
+		&mode, &t.SourceEndpointID, &mt, &mo, &watch); err != nil {
 		return t, err
 	}
 	t.Enabled = en != 0
+	t.Watch = watch != 0
+	t.Mode = Mode(mode)
+	if t.Mode == "" {
+		t.Mode = ModeBackup
+	}
+	if err := fromJSON(mt, &t.MirrorTargets); err != nil {
+		return t, err
+	}
+	if err := fromJSON(mo, &t.Mirror); err != nil {
+		return t, err
+	}
 	if err := fromJSON(targets, &t.TargetRepoIDs); err != nil {
 		return t, err
 	}
@@ -56,12 +108,18 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 // PutTask 新增或更新任务。
 func (s *Store) PutTask(ctx context.Context, t Task) error {
 	t.ID = newID(t.ID)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES (?,?,?,?,?,?,?,?)
+	if t.Mode == "" {
+		t.Mode = ModeBackup
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, source_path=excluded.source_path,
 		target_repo_ids=excluded.target_repo_ids, schedule=excluded.schedule,
-		excludes=excluded.excludes, retention=excluded.retention, enabled=excluded.enabled`,
+		excludes=excluded.excludes, retention=excluded.retention, enabled=excluded.enabled,
+		mode=excluded.mode, source_endpoint_id=excluded.source_endpoint_id,
+		mirror_targets=excluded.mirror_targets, mirror_options=excluded.mirror_options, watch=excluded.watch`,
 		t.ID, t.Name, t.SourcePath, toJSON(t.TargetRepoIDs), toJSON(t.Schedule),
-		toJSON(t.Excludes), toJSON(t.Retention), boolInt(t.Enabled))
+		toJSON(t.Excludes), toJSON(t.Retention), boolInt(t.Enabled),
+		string(t.Mode), t.SourceEndpointID, toJSON(nonNilTargets(t.MirrorTargets)), toJSON(t.Mirror), boolInt(t.Watch))
 	return err
 }
 
@@ -95,4 +153,11 @@ func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 // DeleteTask 删除任务。
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	return s.execDelete(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+}
+
+func nonNilTargets(m []MirrorTarget) []MirrorTarget {
+	if m == nil {
+		return []MirrorTarget{}
+	}
+	return m
 }
