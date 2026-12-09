@@ -36,7 +36,8 @@ func hasMaskedSecret(secrets map[string]string) bool {
 // resolveSecrets 把草稿转成端点（不做 Validate），并按规则处理秘密占位符：
 // 无 id 原样使用；有 id 读旧端点，位置变了而秘密仍是 "******" → 400，
 // 否则把 "******" 替换为旧值。旧端点不存在返回 store.ErrNotFound。
-func (s *Server) resolveSecrets(ctx context.Context, req draftReq) (endpoint.Endpoint, error) {
+// ignorePath 为 true 时判断「是否改了位置」不比较 path（浏览本就不使用草稿的 path）。
+func (s *Server) resolveSecrets(ctx context.Context, req draftReq, ignorePath bool) (endpoint.Endpoint, error) {
 	e := endpoint.Endpoint{ID: req.ID, Name: req.Name, Kind: endpoint.Kind(req.Kind), Path: req.Path, Params: req.Params}
 	e.Secrets = make(map[string]string, len(req.Secrets))
 	for k, v := range req.Secrets {
@@ -49,9 +50,14 @@ func (s *Server) resolveSecrets(ctx context.Context, req draftReq) (endpoint.End
 	if err != nil {
 		return e, err
 	}
-	if err := reuseSecrets(old, &e); err != nil {
+	cmp := e
+	if ignorePath {
+		cmp.Path = old.Path
+	}
+	if err := reuseSecrets(old, &cmp); err != nil {
 		return e, err
 	}
+	e.Secrets = cmp.Secrets
 	return e, nil
 }
 
@@ -78,9 +84,12 @@ func reuseSecrets(old endpoint.Endpoint, cur *endpoint.Endpoint) error {
 
 // resolveDraft 解析并校验草稿配置，得到可直接连接的端点。
 func (s *Server) resolveDraft(ctx context.Context, req draftReq) (endpoint.Endpoint, error) {
-	e, err := s.resolveSecrets(ctx, req)
+	e, err := s.resolveSecrets(ctx, req, false)
 	if err != nil {
 		return e, err
+	}
+	if e.Name == "" {
+		e.Name = "draft"
 	}
 	if err := e.Validate(); err != nil {
 		return e, badf("%v", err)
@@ -178,7 +187,7 @@ func (s *Server) browseEndpoint(w http.ResponseWriter, r *http.Request) {
 			sub = filepath.Join(e.Path, filepath.FromSlash(sub))
 		}
 	} else {
-		if e, err = s.resolveSecrets(ctx, *req.Endpoint); err != nil {
+		if e, err = s.resolveSecrets(ctx, *req.Endpoint, true); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -200,7 +209,7 @@ func (s *Server) browseEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if e.Kind == endpoint.KindLocal {
-		l, err := listLocalDirs(sub, inDocker(), readMountinfo(), browseLimit)
+		l, err := listLocal(sub, browseLimit)
 		if err != nil {
 			writeErr(w, err)
 			return

@@ -26,6 +26,27 @@ func TestDockerRoots(t *testing.T) {
 	}
 }
 
+func TestDockerRoots_ExcludesSystemDirs(t *testing.T) {
+	mi := sampleMountinfo + `30 22 0:7 / /usr/local rw - ext4 x rw
+31 22 0:8 / /var/lib/x rw - ext4 x rw
+32 22 0:9 / /run/secrets rw - tmpfs x rw
+33 22 0:10 / /lib64 rw - ext4 x rw
+34 22 0:11 / /bin rw - ext4 x rw
+35 22 0:12 / /sbin rw - ext4 x rw
+`
+	want := []string{"/backup", "/data", "/my disk", "/src"}
+	if got := dockerRoots(mi); !reflect.DeepEqual(got, want) {
+		t.Fatalf("dockerRoots = %v, want %v", got, want)
+	}
+}
+
+func TestListLocalDirs_DockerSlashIsRoot(t *testing.T) {
+	l, err := listLocalDirs("/", true, sampleMountinfo, 100)
+	if err != nil || l.Path != "/" || len(l.Entries) != 4 || l.Entries[0].Name != "backup" {
+		t.Fatalf("docker '/' = %+v, %v", l, err)
+	}
+}
+
 func TestListLocalDirs(t *testing.T) {
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, "中文 目录"), 0o755)

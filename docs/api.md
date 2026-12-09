@@ -93,9 +93,9 @@
 ### GET /api/fs/local?path=
 列服务器**本机**目录的子目录（只含目录，跟随符号链接，按名称排序，最多 1000 项）。
 
-- `path` 为空：
+- `path` 为空（Docker 下 `/` 等同于空）：
   - 非 Docker：`/` 的子目录（Windows 目前取系统盘根；其它盘符直接输入路径浏览）。
-  - Docker（`WFS_IN_DOCKER=1`）：读取 `/proc/self/mountinfo`，只列挂载点的第一层目录（如 `/src`、`/backup`、`/data`），排除 `/`、`/proc`、`/sys`、`/dev`、`/etc/*`；此时响应 `path` 为 `/`，`entries` 的名字不带前导 `/`。进入这些目录后不再限制。
+  - Docker（`WFS_IN_DOCKER=1`）：读取 `/proc/self/mountinfo`，只列挂载点的第一层目录（如 `/src`、`/backup`、`/data`），排除 `/`、`/proc`、`/sys`、`/dev`、`/etc`、`/usr`、`/bin`、`/sbin`、`/lib*`、`/run`、`/var`；此时响应 `path` 为 `/`，`entries` 的名字不带前导 `/`。读取 mountinfo 失败时响应带 `error`。进入这些目录后不再限制。
 - `path` 非空：必须是绝对路径，否则 `400`。
 - 目录不存在 → `200` + `notFound:true`；读取失败（权限等）→ `200` + `error`。
 

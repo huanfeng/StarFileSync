@@ -20,11 +20,16 @@ import (
 
 const mountInfoPath = "/proc/self/mountinfo"
 
-// dockerHiddenTop 是 Docker 里不当作数据目录的第一层系统目录。
-var dockerHiddenTop = map[string]bool{"proc": true, "sys": true, "dev": true, "etc": true}
+// dockerHiddenTop 是 Docker 里不当作数据目录的第一层系统目录（lib* 另按前缀判断）。
+var dockerHiddenTop = map[string]bool{"proc": true, "sys": true, "dev": true, "etc": true,
+	"usr": true, "bin": true, "sbin": true, "run": true, "var": true}
+
+func isDockerHidden(top string) bool {
+	return dockerHiddenTop[top] || strings.HasPrefix(top, "lib")
+}
 
 // dockerRoots 解析 mountinfo 文本，返回挂载点的第一层目录（如 /src、/backup、/data），
-// 去重排序；排除 /、/proc、/sys、/dev、/etc/* 这类系统挂载。
+// 去重排序；排除 /、/proc、/sys、/dev、/etc、/usr、/bin、/sbin、/lib*、/run、/var 这类系统挂载。
 func dockerRoots(mountinfo string) []string {
 	set := map[string]bool{}
 	sc := bufio.NewScanner(strings.NewReader(mountinfo))
@@ -38,7 +43,7 @@ func dockerRoots(mountinfo string) []string {
 			continue
 		}
 		top, _, _ := strings.Cut(strings.TrimPrefix(mp, "/"), "/")
-		if top == "" || dockerHiddenTop[top] {
+		if top == "" || isDockerHidden(top) {
 			continue
 		}
 		set["/"+top] = true
@@ -71,12 +76,12 @@ func unescapeMount(s string) string {
 }
 
 // listLocalDirs 列服务器本机目录 path 的子目录（只含目录，跟随符号链接，按名称排序）。
-// path 为空时列根：Docker 下为 dockerRoots(mountinfo)，否则为 "/" 的子目录
+// path 为空（Docker 下 "/" 等同于空）时列根：Docker 下为 dockerRoots(mountinfo)，否则为 "/" 的子目录
 // （Windows 不枚举盘符，空路径同样按 filepath 根处理；输入盘符路径如 C:\ 仍可浏览）。
 // path 非空必须是绝对路径，否则返回错误（调用方按 400 处理）。
 // 目录不存在 → NotFound；读取失败 → Error（均不作为 error 返回）。
 func listLocalDirs(path string, inDocker bool, mountinfo string, limit int) (dirListing, error) {
-	if path == "" {
+	if path == "" || (inDocker && filepath.Clean(path) == "/") {
 		if inDocker {
 			names := make([]string, 0)
 			for _, r := range dockerRoots(mountinfo) {
@@ -128,14 +133,28 @@ func capListing(path string, names []string, limit int) dirListing {
 
 func inDocker() bool { return os.Getenv("WFS_IN_DOCKER") == "1" }
 
-func readMountinfo() string {
-	b, _ := os.ReadFile(mountInfoPath)
-	return string(b)
+func readMountinfo() (string, error) {
+	b, err := os.ReadFile(mountInfoPath)
+	return string(b), err
+}
+
+// listLocal 读取运行环境后调用 listLocalDirs；Docker 下读不到 mountinfo 时在响应里带 error。
+func listLocal(path string, limit int) (dirListing, error) {
+	docker := inDocker()
+	mi, miErr := "", error(nil)
+	if docker {
+		mi, miErr = readMountinfo()
+	}
+	l, err := listLocalDirs(path, docker, mi, limit)
+	if err == nil && miErr != nil && len(l.Entries) == 0 && l.Error == "" {
+		l.Error = "读取挂载信息失败：" + miErr.Error()
+	}
+	return l, err
 }
 
 // fsLocal 处理 GET /api/fs/local?path=：列服务器本机目录。
 func (s *Server) fsLocal(w http.ResponseWriter, r *http.Request) {
-	l, err := listLocalDirs(r.URL.Query().Get("path"), inDocker(), readMountinfo(), browseLimit)
+	l, err := listLocal(r.URL.Query().Get("path"), browseLimit)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -193,3 +193,44 @@ func TestAPI_EndpointBrowse_BadRequest(t *testing.T) {
 	e.call("POST", "/api/endpoints/browse", map[string]any{
 		"endpointId": id, "endpoint": map[string]any{"name": "l", "kind": "local", "path": "/"}, "path": ""}, 400, nil)
 }
+
+// 草稿浏览不看 path：编辑存储位置时换了子路径仍能继续浏览。
+func TestAPI_EndpointBrowse_DraftPathChangeKeepsSecret(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	dav := davServer(t, "pw1")
+	var created idResp
+	e.call("POST", "/api/endpoints", davReq(dav.URL, "pw1"), 201, &created)
+	req := davReq(dav.URL, "******")
+	req["id"] = created.ID
+	req["path"] = "other/sub"
+	var l listing
+	e.call("POST", "/api/endpoints/browse", map[string]any{"endpoint": req, "path": ""}, 200, &l)
+	if l.Error != "" {
+		t.Fatalf("browse = %+v", l)
+	}
+	// test 仍按位置变化拒绝
+	e.call("POST", "/api/endpoints/test", req, 400, nil)
+}
+
+func TestAPI_EndpointTest_EmptyNameOK(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	var r testResp
+	e.call("POST", "/api/endpoints/test", map[string]any{"name": "", "kind": "local", "path": t.TempDir()}, 200, &r)
+	if !r.OK {
+		t.Fatalf("test = %+v", r)
+	}
+}
+
+// 被引用且改了位置：先 409，再谈秘密重填。
+func TestAPI_EndpointPut_ReferencedLocationBefore400(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	if _, code := e.repo(ep, "r1", "pw"); code != 201 {
+		t.Fatalf("repo = %d", code)
+	}
+	e.call("PUT", "/api/endpoints/"+ep, map[string]any{"name": "local", "kind": "local", "path": t.TempDir(),
+		"secrets": map[string]string{"pass": "******"}}, 409, nil)
+}
