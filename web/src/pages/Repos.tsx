@@ -1,51 +1,56 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError, type Endpoint, type Repo, type RepoInput } from '../api'
+import { useQueryClient } from '@tanstack/react-query'
+import { Download, Link2, Unplug } from 'lucide-react'
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { api, type Repo, type RepoInput } from '../api'
 import { RepoForm } from '../components/RepoForm'
-import { btnCls, dangerBtnCls, ErrorBox, PageHeader, primaryBtnCls } from '../components/ui'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { useConfirm } from '../components/ui/confirm'
+import { qk, useEndpoints, useRepos } from '../lib/queries'
 
 export function Repos() {
-  const [repos, setRepos] = useState<Repo[]>([])
-  const [endpoints, setEndpoints] = useState<Endpoint[]>([])
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+  const repos = useRepos()
+  const endpoints = useEndpoints()
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [formErr, setFormErr] = useState<string | null>(null)
 
-  const load = useCallback(() => {
-    Promise.all([api.listRepos(), api.listEndpoints()])
-      .then(([r, e]) => {
-        setRepos(r)
-        setEndpoints(e)
-      })
-      .catch((e) => setErr(e.message))
-  }, [])
-  useEffect(load, [load])
-
-  async function create(input: RepoInput) {
-    setErr(null)
+  async function connect(input: RepoInput) {
+    setFormErr(null)
     setBusy(true)
     try {
       await api.createRepo(input)
       setAdding(false)
-      load()
+      toast.success(`已连接备份库「${input.name}」`)
+      await qc.invalidateQueries({ queryKey: qk.repos })
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && input.mode === 'create') {
-        setErr('目标位置已有仓库，请改用“连接已有”')
-      } else {
-        setErr((e as Error).message)
-      }
+      setFormErr((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
+
   async function remove(r: Repo) {
-    if (!confirm(`断开仓库「${r.name}」？远端数据不会被删除。`)) return
+    const ok = await confirm({
+      title: `断开备份库「${r.name}」？`,
+      description: '只断开本机与它的连接，存储位置上的数据不会被删除。',
+      confirmText: '断开',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await api.deleteRepo(r.id)
-      load()
+      toast.success(`已断开「${r.name}」`)
+      await qc.invalidateQueries({ queryKey: qk.repos })
     } catch (e) {
-      setErr((e as Error).message)
+      toast.error(`无法断开「${r.name}」：${(e as Error).message}`)
     }
   }
+
   async function exportRecovery(r: Repo) {
     try {
       const text = await api.repoRecovery(r.id)
@@ -56,83 +61,94 @@ export function Repos() {
       a.click()
       URL.revokeObjectURL(url)
     } catch (e) {
-      setErr((e as Error).message)
+      toast.error(`导出恢复信息失败：${(e as Error).message}`)
     }
   }
 
-  const epName = (id: string) => endpoints.find((e) => e.id === id)?.name ?? id
+  const epName = (id: string) => endpoints.data?.find((e) => e.id === id)?.name ?? id
+  const list = repos.data ?? []
+  const loadError = repos.error ?? endpoints.error
 
-  if (adding) {
-    return (
-      <>
-        <PageHeader title="添加仓库" />
-        <RepoForm
-          endpoints={endpoints}
-          onSubmit={create}
-          onCancel={() => {
-            setAdding(false)
-            setErr(null)
-          }}
-          error={err}
-          busy={busy}
-        />
-      </>
-    )
-  }
   return (
-    <>
-      <PageHeader
-        title="仓库"
-        action={
-          <button className={primaryBtnCls} onClick={() => setAdding(true)}>
-            添加仓库
-          </button>
-        }
-      />
-      <ErrorBox message={err} />
-      {repos.length === 0 ? (
-        <p className="text-sm text-gray-500">还没有仓库</p>
-      ) : (
-        <table className="w-full rounded border border-gray-200 bg-white text-sm">
-          <thead className="bg-gray-50 text-left text-gray-600">
-            <tr>
-              <th className="p-2">名称</th>
-              <th className="p-2">端点</th>
-              <th className="p-2">子路径</th>
-              <th className="p-2">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {repos.map((r) => (
-              <tr key={r.id} className="border-t border-gray-100">
-                <td className="p-2">
-                  {r.name}
-                  {r.retentionWarning && (
-                    <span
-                      className="ml-2 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
-                      title="用 kopia CLI 创建或修改过全局策略的仓库可能如此；其他来源的快照会按全局策略过期"
-                    >
-                      该仓库全局保留策略不是永久保留；wfs 任务仍按任务设置保留
-                    </span>
-                  )}
-                </td>
-                <td className="p-2">{epName(r.endpointId)}</td>
-                <td className="p-2 font-mono">{r.subPath}</td>
-                <td className="p-2">
-                  <div className="flex gap-2">
-                    <button className={btnCls} onClick={() => exportRecovery(r)}>
-                      导出恢复信息
-                    </button>
-                    <button className={dangerBtnCls} onClick={() => remove(r)}>
-                      断开
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted">
+          备份库是存储位置上加密、去重、保留多个版本的备份数据。新建备份任务时会自动创建；这里可以连接已有的备份库。
+        </p>
+        <Button
+          variant="primary"
+          onClick={() => {
+            setFormErr(null)
+            setAdding(true)
+          }}
+        >
+          <Link2 className="size-4" />
+          连接已有备份库
+        </Button>
+      </div>
+      {loadError && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          加载失败：{loadError.message}
+        </div>
       )}
-    </>
+      {repos.isPending ? (
+        <p className="text-sm text-muted">加载中…</p>
+      ) : list.length === 0 ? (
+        <Card className="p-8 text-center text-sm text-muted">还没有备份库</Card>
+      ) : (
+        <Card className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="border-b border-border text-left text-xs text-muted">
+              <tr>
+                <th className="px-3 py-2 font-medium">名称</th>
+                <th className="px-3 py-2 font-medium">存储位置</th>
+                <th className="px-3 py-2 font-medium">子路径</th>
+                <th className="px-3 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((r) => (
+                <tr key={r.id} className="border-b border-border last:border-0 hover:bg-surface-hover">
+                  <td className="px-3 py-2">
+                    <span className="font-medium">{r.name}</span>
+                    {r.retentionWarning && (
+                      <Badge
+                        tone="warning"
+                        className="ml-2"
+                        title="用 kopia CLI 创建或修改过全局策略的备份库可能如此；其他来源的版本会按全局策略过期"
+                      >
+                        该备份库的全局保留策略不是永久保留；wfs 任务仍按任务设置保留
+                      </Badge>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">{epName(r.endpointId)}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{r.subPath || '/'}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" onClick={() => exportRecovery(r)}>
+                        <Download className="size-3.5" />
+                        导出恢复信息
+                      </Button>
+                      <Button size="sm" onClick={() => remove(r)}>
+                        <Unplug className="size-3.5" />
+                        断开
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      <RepoForm
+        open={adding}
+        onOpenChange={setAdding}
+        endpoints={endpoints.data ?? []}
+        onSubmit={connect}
+        error={formErr}
+        busy={busy}
+      />
+    </div>
   )
 }

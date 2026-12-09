@@ -37,7 +37,9 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     <ConfirmContext.Provider value={confirm}>
       {children}
       <Dialog open={opts !== null} onOpenChange={(o) => !o && settle(false)}>
-        <DialogContent className="max-w-sm">
+        <DialogContent
+          className="max-w-sm"
+          {...(opts?.description ? {} : { 'aria-describedby': undefined })}>
           <DialogHeader>
             <DialogTitle>{opts?.title}</DialogTitle>
             {opts?.description && <DialogDescription asChild><div>{opts.description}</div></DialogDescription>}

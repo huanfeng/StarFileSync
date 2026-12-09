@@ -1,101 +1,109 @@
-import { Fragment, useEffect, useState } from 'react'
-import { api, type Run, type Task } from '../api'
+import { Fragment, useState } from 'react'
+import type { Run } from '../api'
 import { formatBytes, formatTime } from '../components/format'
 import { StatusBadge } from '../components/StatusBadge'
-import { btnCls, ErrorBox, PageHeader } from '../components/ui'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { useEndpoints, useRepos, useRuns, useTasks } from '../lib/queries'
 
 const PAGE = 50
 
 export function Runs() {
-  const [runs, setRuns] = useState<Run[]>([])
-  const [tasks, setTasks] = useState<Task[]>([])
   const [offset, setOffset] = useState(0)
   const [open, setOpen] = useState<number | null>(null)
-  const [err, setErr] = useState<string | null>(null)
+  const runs = useRuns(PAGE, offset)
+  const tasks = useTasks()
+  const repos = useRepos()
+  const endpoints = useEndpoints()
 
-  useEffect(() => {
-    api.listTasks().then(setTasks).catch((e) => setErr(e.message))
-  }, [])
-  useEffect(() => {
-    api.listRuns(PAGE, offset).then(setRuns).catch((e) => setErr(e.message))
-  }, [offset])
-
-  const taskName = (id: string) => tasks.find((t) => t.id === id)?.name ?? id
+  const list = runs.data ?? []
+  const taskName = (id: string) => tasks.data?.find((t) => t.id === id)?.name ?? id
+  // 目标列：备份库名 / 存储位置名；对象已被删除时回退显示 id 前 8 位
+  const targetName = (r: Run) => {
+    const hit =
+      r.targetKind === 'endpoint'
+        ? endpoints.data?.find((e) => e.id === r.repoId)
+        : repos.data?.find((x) => x.id === r.repoId)
+    return hit?.name ?? r.repoId.slice(0, 8)
+  }
   const expandable = (r: Run) => r.status === 'partial' || r.status === 'failed' || r.status === 'blocked'
+  const loadError = runs.error ?? tasks.error
 
   return (
-    <>
-      <PageHeader title="运行记录" />
-      <ErrorBox message={err} />
-      <table className="w-full rounded border border-gray-200 bg-white text-left text-sm">
-        <thead className="bg-gray-50 text-gray-600">
-          <tr>
-            <th className="px-3 py-2">任务</th>
-            <th className="px-3 py-2">目标</th>
-            <th className="px-3 py-2">状态</th>
-            <th className="px-3 py-2">开始</th>
-            <th className="px-3 py-2">结束</th>
-            <th className="px-3 py-2">文件</th>
-            <th className="px-3 py-2">大小</th>
-            <th className="px-3 py-2">错误</th>
-            <th className="px-3 py-2" />
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((r) => (
-            <Fragment key={r.id}>
-              <tr className="border-t border-gray-100">
-                <td className="px-3 py-2">{taskName(r.taskId)}</td>
-                <td className="px-3 py-2">{r.targetKind === 'endpoint' ? '端点' : '仓库'}</td>
-                <td className="px-3 py-2">
-                  <StatusBadge status={r.status} />
-                </td>
-                <td className="px-3 py-2">{formatTime(r.startedAt)}</td>
-                <td className="px-3 py-2">{formatTime(r.finishedAt)}</td>
-                <td className="px-3 py-2">{r.files}</td>
-                <td className="px-3 py-2">{formatBytes(r.bytes)}</td>
-                <td className="px-3 py-2">{r.errorCount}</td>
-                <td className="px-3 py-2">
-                  {expandable(r) && (
-                    <button className="text-blue-600 hover:underline" onClick={() => setOpen(open === r.id ? null : r.id)}>
-                      {open === r.id ? '收起' : '详情'}
-                    </button>
-                  )}
-                </td>
-              </tr>
-              {open === r.id && (
-                <tr className="bg-gray-50">
-                  <td colSpan={9} className="px-3 py-2 text-sm">
-                    {r.message && <p className="mb-2 whitespace-pre-wrap text-gray-700">{r.message}</p>}
-                    {r.failedPaths.length > 0 && (
-                      <ul className="list-disc pl-5 font-mono text-xs text-gray-600">
-                        {r.failedPaths.map((p) => (
-                          <li key={p}>{p}</li>
-                        ))}
-                      </ul>
+    <div className="flex flex-col gap-3">
+      {loadError && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          加载失败：{loadError.message}
+        </div>
+      )}
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="border-b border-border text-left text-xs text-muted">
+            <tr>
+              {['任务', '目标', '状态', '开始', '结束', '文件', '大小', '错误'].map((h) => (
+                <th key={h} className="px-3 py-2 font-medium">
+                  {h}
+                </th>
+              ))}
+              <th className="px-3 py-2" />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((r) => (
+              <Fragment key={r.id}>
+                <tr className="border-b border-border last:border-0 hover:bg-surface-hover">
+                  <td className="px-3 py-2 font-medium">{taskName(r.taskId)}</td>
+                  <td className="px-3 py-2">{targetName(r)}</td>
+                  <td className="px-3 py-2">
+                    <StatusBadge status={r.status} />
+                  </td>
+                  <td className="px-3 py-2">{formatTime(r.startedAt)}</td>
+                  <td className="px-3 py-2">{formatTime(r.finishedAt)}</td>
+                  <td className="px-3 py-2">{r.files}</td>
+                  <td className="px-3 py-2">{formatBytes(r.bytes)}</td>
+                  <td className="px-3 py-2">{r.errorCount}</td>
+                  <td className="px-3 py-2 text-right">
+                    {expandable(r) && (
+                      <Button size="sm" variant="ghost" onClick={() => setOpen(open === r.id ? null : r.id)}>
+                        {open === r.id ? '收起' : '详情'}
+                      </Button>
                     )}
                   </td>
                 </tr>
-              )}
-            </Fragment>
-          ))}
-          {runs.length === 0 && (
-            <tr>
-              <td colSpan={9} className="px-3 py-4 text-gray-500">
-                暂无运行记录
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-      <div className="mt-3 flex items-center gap-2">
-        <button className={btnCls} disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
+                {open === r.id && (
+                  <tr className="border-b border-border bg-surface-2">
+                    <td colSpan={9} className="px-3 py-2">
+                      {r.message && <p className="mb-2 whitespace-pre-wrap">{r.message}</p>}
+                      {r.failedPaths.length > 0 && (
+                        <ul className="list-disc pl-5 font-mono text-xs text-muted">
+                          {r.failedPaths.map((p) => (
+                            <li key={p}>{p}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+            {!runs.isPending && list.length === 0 && (
+              <tr>
+                <td colSpan={9} className="px-3 py-6 text-center text-muted">
+                  暂无运行记录
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </Card>
+      <div className="flex items-center gap-2">
+        <Button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
           上一页
-        </button>
-        <button className={btnCls} disabled={runs.length < PAGE} onClick={() => setOffset(offset + PAGE)}>
+        </Button>
+        <Button disabled={list.length < PAGE} onClick={() => setOffset(offset + PAGE)}>
           下一页
-        </button>
+        </Button>
       </div>
-    </>
+    </div>
   )
 }

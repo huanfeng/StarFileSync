@@ -11,7 +11,7 @@ export const SelectTrigger = forwardRef<HTMLButtonElement, ComponentProps<typeof
       <SelectPrimitive.Trigger
         ref={ref}
         className={cn(
-          'inline-flex h-8 w-full items-center justify-between gap-2 rounded-sm border border-border bg-surface px-2.5 text-sm text-text outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50 data-[placeholder]:text-muted',
+          'inline-flex h-8 w-full items-center justify-between gap-2 rounded-sm border border-border bg-surface px-2.5 text-sm text-text transition-colors focus-visible:border-accent disabled:opacity-50 data-[placeholder]:text-muted',
           className,
         )}
         {...props}

@@ -1,109 +1,179 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Archive, FolderSearch, Play, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 import { api, type Task, type TaskStatus } from '../api'
 import { formatBytes, formatTime } from '../components/format'
 import { StatusBadge } from '../components/StatusBadge'
-import { btnCls, ErrorBox, PageHeader, primaryBtnCls } from '../components/ui'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { useConfirm } from '../components/ui/confirm'
+import { qk, useStatus, useTasks } from '../lib/queries'
+
+function NewTaskButton() {
+  return (
+    <Button variant="primary" asChild>
+      <Link to="/tasks/new">
+        <Plus className="size-4" />
+        新建任务
+      </Link>
+    </Button>
+  )
+}
 
 export function Overview() {
-  const [tasks, setTasks] = useState<Task[]>([])
-  const [statuses, setStatuses] = useState<TaskStatus[]>([])
-  const [err, setErr] = useState<string | null>(null)
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+  const tasks = useTasks()
+  const status = useStatus()
 
-  const poll = useCallback(() => {
-    api
-      .status()
-      .then((s) => setStatuses(s))
-      .catch((e) => setErr(e.message))
-  }, [])
+  const refreshStatus = () => qc.invalidateQueries({ queryKey: qk.status })
 
-  useEffect(() => {
-    api.listTasks().then(setTasks).catch((e) => setErr(e.message))
-    poll()
-    const t = setInterval(poll, 2000)
-    return () => clearInterval(t)
-  }, [poll])
-
-  async function run(id: string) {
-    setErr(null)
+  async function run(t: Task) {
     try {
-      await api.runTask(id)
-      poll()
+      await api.runTask(t.id)
+      await refreshStatus()
     } catch (e) {
-      setErr((e as Error).message)
+      toast.error(`无法运行「${t.name}」：${(e as Error).message}`)
     }
   }
 
   async function confirmRun(t: Task, message: string) {
-    if (!window.confirm(`将跳过一次防护直接执行：${message}。确定？`)) return
-    setErr(null)
+    const ok = await confirm({
+      title: `确认执行一次「${t.name}」？`,
+      description: `将跳过一次防护直接执行：${message}`,
+      confirmText: '确认执行',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await api.confirmTask(t.id)
-      poll()
+      await refreshStatus()
     } catch (e) {
-      setErr((e as Error).message)
+      // 409：已经没有需要确认的事项，后端会说明原因
+      toast.error(`无法确认「${t.name}」：${(e as Error).message}`)
+      void refreshStatus()
     }
   }
 
+  const list = tasks.data ?? []
+  const loadError = tasks.error ?? status.error
+
   return (
-    <>
-      <PageHeader title="概览" />
-      <ErrorBox message={err} />
-      {tasks.length === 0 && <p className="text-sm text-gray-500">暂无任务</p>}
-      <div className="space-y-3">
-        {tasks.map((t) => {
-          const st = statuses.find((s) => s.taskId === t.id)
-          const running = st?.running ?? false
-          return (
-            <div key={t.id} className="rounded border border-gray-200 bg-white p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="font-medium text-gray-900">{t.name}</span>
-                  <span className="ml-3 text-xs text-gray-500">{t.mode === 'mirror' ? '镜像 · ' : ''}{t.sourcePath}</span>
-                </div>
-                <button className={primaryBtnCls} disabled={running} onClick={() => run(t.id)}>
-                  立即运行
-                </button>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-gray-600">
-                <span>
-                  状态：<StatusBadge status={running ? 'running' : st?.blocked ? 'blocked' : (st?.lastStatus ?? '')} />
-                  {st?.pending && <span className="ml-2 text-xs text-gray-500">已排队</span>}
-                </span>
-                <span>下次运行：{formatTime(st?.nextRun)}</span>
-                <span>上次完成：{formatTime(st?.lastFinished)}</span>
-              </div>
-              {st?.blocked && !running && (
-                <div className="mt-2 flex items-center justify-between gap-3 rounded bg-orange-50 px-3 py-2 text-sm text-orange-800">
-                  <span>{st.blockedMessage}</span>
-                  <button className={btnCls} onClick={() => confirmRun(t, st.blockedMessage)}>
-                    确认执行一次
-                  </button>
-                </div>
-              )}
-              {st?.watchDegraded && (
-                <div className="mt-2 rounded bg-yellow-50 px-3 py-2 text-xs text-yellow-800">
-                  文件监听已降级，改为每 10 分钟扫描一次
-                </div>
-              )}
-              {running && st?.mirrorProgress && (
-                <div className="mt-2 rounded bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                  已检查 {st.mirrorProgress.checkedFiles} 个文件，传输 {st.mirrorProgress.transferredFiles} 个（
-                  {formatBytes(st.mirrorProgress.transferredBytes)}），删除 {st.mirrorProgress.deletes} 个
-                </div>
-              )}
-              {running && st?.progress && (
-                <div className="mt-2 rounded bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                  <div>
-                    已处理 {st.progress.hashedFiles} 个文件，{formatBytes(st.progress.hashedBytes)}（已上传{' '}
-                    {formatBytes(st.progress.uploadedBytes)}）
-                  </div>
-                  <div className="truncate">当前：{st.progress.currentPath}</div>
-                </div>
-              )}
-            </div>
-          )
-        })}
+    <div className="flex flex-col gap-4">
+      {list.length > 0 && (
+        <div className="flex justify-end">
+          <NewTaskButton />
+        </div>
+      )}
+      {loadError && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          加载失败：{loadError.message}
+        </div>
+      )}
+      {tasks.isPending ? (
+        <p className="text-sm text-muted">加载中…</p>
+      ) : list.length === 0 ? (
+        <Card className="flex flex-col items-center gap-3 p-10 text-center">
+          <h2 className="text-base font-semibold">还没有任务</h2>
+          <p className="max-w-md text-sm text-muted">
+            备份会把源目录保存为多个可浏览、可恢复的版本；镜像则让目标目录始终与源目录保持一模一样。
+          </p>
+          <NewTaskButton />
+        </Card>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {list.map((t) => (
+            <TaskRow
+              key={t.id}
+              task={t}
+              st={status.data?.find((s) => s.taskId === t.id)}
+              onRun={() => run(t)}
+              onConfirm={(msg) => confirmRun(t, msg)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TaskRow({
+  task: t,
+  st,
+  onRun,
+  onConfirm,
+}: {
+  task: Task
+  st: TaskStatus | undefined
+  onRun(): void
+  onConfirm(message: string): void
+}) {
+  const running = st?.running ?? false
+  const ModeIcon = t.mode === 'mirror' ? RefreshCw : Archive
+  return (
+    <Card className="flex flex-col gap-2 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <ModeIcon className="size-4 shrink-0 text-muted" aria-label={t.mode === 'mirror' ? '镜像' : '备份'} />
+          <span className="font-medium">{t.name}</span>
+          <span className="truncate font-mono text-xs text-muted">{t.sourcePath}</span>
+          {!t.enabled && <Badge>已停用</Badge>}
+        </div>
+        <div className="flex shrink-0 gap-2">
+          {t.mode === 'backup' && (
+            <Button size="sm" asChild>
+              <Link to={`/browse?task=${encodeURIComponent(t.id)}`}>
+                <FolderSearch className="size-4" />
+                浏览版本
+              </Link>
+            </Button>
+          )}
+          <Button size="sm" variant="primary" disabled={running} onClick={onRun}>
+            <Play className="size-3.5" />
+            立即运行
+          </Button>
+        </div>
       </div>
-    </>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-muted">
+        <span className="flex items-center gap-1.5">
+          上次结果：
+          <StatusBadge status={running ? 'running' : st?.blocked ? 'blocked' : (st?.lastStatus ?? '')} />
+          {st?.pending && <span className="text-xs">已排队</span>}
+        </span>
+        <span>下次运行：{formatTime(st?.nextRun)}</span>
+        <span>上次完成：{formatTime(st?.lastFinished)}</span>
+      </div>
+      {st?.blocked && !running && (
+        <div className="flex items-center justify-between gap-3 rounded-sm bg-warning-soft px-3 py-2 text-sm text-warning">
+          <span>{st.blockedMessage}</span>
+          <Button size="sm" onClick={() => onConfirm(st.blockedMessage)}>
+            确认执行一次
+          </Button>
+        </div>
+      )}
+      {st?.watchDegraded && (
+        <div className="flex items-center gap-2 rounded-sm bg-warning-soft px-3 py-1.5 text-xs text-warning">
+          <TriangleAlert className="size-3.5" />
+          文件监听已降级，改为每 10 分钟扫描一次
+        </div>
+      )}
+      {running && st?.mirrorProgress && (
+        <div className="rounded-sm bg-accent-soft px-3 py-1.5 text-xs text-accent">
+          已检查 {st.mirrorProgress.checkedFiles} 个文件，传输 {st.mirrorProgress.transferredFiles} 个（
+          {formatBytes(st.mirrorProgress.transferredBytes)}），删除 {st.mirrorProgress.deletes} 个
+        </div>
+      )}
+      {running && st?.progress && (
+        <div className="rounded-sm bg-accent-soft px-3 py-1.5 text-xs text-accent">
+          <div>
+            已处理 {st.progress.hashedFiles} 个文件，{formatBytes(st.progress.hashedBytes)}（已上传{' '}
+            {formatBytes(st.progress.uploadedBytes)}）
+          </div>
+          <div className="truncate font-mono">当前：{st.progress.currentPath}</div>
+        </div>
+      )}
+    </Card>
   )
 }
