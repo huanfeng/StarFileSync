@@ -97,6 +97,10 @@ EP=$(curl_j POST /api/endpoints "{\"name\":\"local\",\"kind\":\"local\",\"path\"
 REPO=$(curl_j POST /api/repos "{\"name\":\"r1\",\"endpointId\":\"$EP\",\"subPath\":\"kopia\",\"password\":\"$REPO_PASS\",\"mode\":\"create\"}" | jget 'd["id"]')
 TASK=$(curl_j POST /api/tasks "{\"name\":\"t1\",\"sourcePath\":\"$SRC_PATH\",\"targetRepoIds\":[\"$REPO\"],\"schedule\":{\"kind\":\"manual\"},\"excludes\":[],\"retention\":null,\"enabled\":true}" | jget 'd["id"]')
 
+echo "== 本机目录浏览 / 草稿端点测试"
+curl_j GET "/api/fs/local?path=$SRC_PATH" | grep -q '"sub"' || fail "fs/local 未列出 sub 目录"
+[ "$(curl_j POST /api/endpoints/test "{\"name\":\"draft\",\"kind\":\"local\",\"path\":\"$REPO_PATH\"}" | jget 'd["ok"]')" = True ] || fail "草稿端点测试应 ok"
+
 echo "== 运行任务"
 curl_j POST "/api/tasks/$TASK/run" >/dev/null
 st=""

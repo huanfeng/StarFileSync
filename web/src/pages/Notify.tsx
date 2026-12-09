@@ -1,6 +1,19 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Pencil, Plus, Send, Trash2 } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
 import { api, type NotifyChannel, type NotifyChannelInput } from '../api'
-import { btnCls, dangerBtnCls, ErrorBox, Field, inputCls, PageHeader, primaryBtnCls } from '../components/ui'
+import { SelectField } from '../components/SelectField'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { useConfirm } from '../components/ui/confirm'
+import { Field } from '../components/ui/field'
+import { Input } from '../components/ui/input'
+import { Label } from '../components/ui/label'
+import { SelectItem } from '../components/ui/select'
+import { Switch } from '../components/ui/switch'
+import { qk, useNotifyChannels } from '../lib/queries'
 
 const modeLabel: Record<NotifyChannel['mode'], string> = { every: '每次', throttle: '限频', digest: '每日汇总' }
 const kindLabel: Record<NotifyChannel['kind'], string> = { feishu: '飞书', webhook: 'Webhook' }
@@ -26,7 +39,7 @@ function ChannelForm({
   const [recovery, setRecovery] = useState(initial?.notifyRecovery ?? false)
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
 
-  function submit(ev: React.FormEvent) {
+  function submit(ev: FormEvent) {
     ev.preventDefault()
     onSubmit({
       name: name.trim(),
@@ -42,171 +55,188 @@ function ChannelForm({
   }
 
   return (
-    <form onSubmit={submit} className="max-w-xl rounded border border-gray-200 bg-white p-4">
-      <ErrorBox message={error} />
-      <Field label="名称" htmlFor="nc-name">
-        <input id="nc-name" required className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
-      </Field>
-      <Field label="类型" htmlFor="nc-kind">
-        <select id="nc-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as NotifyChannel['kind'])}>
-          <option value="feishu">飞书</option>
-          <option value="webhook">Webhook</option>
-        </select>
-      </Field>
-      <Field label="URL" htmlFor="nc-url">
-        <input id="nc-url" required className={inputCls} value={url} onChange={(e) => setUrl(e.target.value)} />
-      </Field>
-      {kind === 'feishu' && (
-        <Field label="签名密钥" htmlFor="nc-secret" hint="可选；未修改时保持原值">
-          <input id="nc-secret" type="password" className={inputCls} value={secret} onChange={(e) => setSecret(e.target.value)} />
+    <Card className="max-w-xl p-4">
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        {error && (
+          <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+            {error}
+          </div>
+        )}
+        <Field label="名称">
+          <Input required value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-      )}
-      <Field label="通知方式" htmlFor="nc-mode">
-        <select id="nc-mode" className={inputCls} value={mode} onChange={(e) => setMode(e.target.value as NotifyChannel['mode'])}>
-          <option value="every">每次失败都通知</option>
-          <option value="throttle">限频（同一任务每 N 分钟最多一次）</option>
-          <option value="digest">每日汇总</option>
-        </select>
-      </Field>
-      {mode === 'throttle' && (
-        <Field label="节流分钟" htmlFor="nc-throttle">
-          <input id="nc-throttle" type="number" min={0} className={inputCls} value={throttle} onChange={(e) => setThrottle(Number(e.target.value))} />
+        <SelectField label="类型" value={kind} onValueChange={(v) => setKind(v as NotifyChannel['kind'])}>
+          <SelectItem value="feishu">飞书</SelectItem>
+          <SelectItem value="webhook">Webhook</SelectItem>
+        </SelectField>
+        <Field label="URL">
+          <Input required value={url} onChange={(e) => setUrl(e.target.value)} />
         </Field>
-      )}
-      {mode === 'digest' && (
-        <Field label="汇总时间" htmlFor="nc-digest" hint="格式 HH:MM，例如 08:30">
-          <input id="nc-digest" required className={inputCls} value={digestAt} onChange={(e) => setDigestAt(e.target.value)} />
-        </Field>
-      )}
-      <label className="mb-2 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={recovery} onChange={(e) => setRecovery(e.target.checked)} />
-        失败后恢复时也通知
-      </label>
-      <label className="mb-4 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        启用
-      </label>
-      <div className="flex gap-2">
-        <button type="submit" className={primaryBtnCls}>
-          保存
-        </button>
-        <button type="button" className={btnCls} onClick={onCancel}>
-          取消
-        </button>
-      </div>
-    </form>
+        {kind === 'feishu' && (
+          <Field label="签名密钥" hint="可选；未修改时保持原值">
+            <Input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} />
+          </Field>
+        )}
+        <SelectField label="通知方式" value={mode} onValueChange={(v) => setMode(v as NotifyChannel['mode'])}>
+          <SelectItem value="every">每次失败都通知</SelectItem>
+          <SelectItem value="throttle">限频（同一任务每 N 分钟最多一次）</SelectItem>
+          <SelectItem value="digest">每日汇总</SelectItem>
+        </SelectField>
+        {mode === 'throttle' && (
+          <Field label="节流分钟">
+            <Input type="number" min={0} value={throttle} onChange={(e) => setThrottle(Number(e.target.value))} />
+          </Field>
+        )}
+        {mode === 'digest' && (
+          <Field label="汇总时间" hint="格式 HH:MM，例如 08:30">
+            <Input required value={digestAt} onChange={(e) => setDigestAt(e.target.value)} />
+          </Field>
+        )}
+        <div className="flex items-center gap-2">
+          <Switch id="nc-recovery" checked={recovery} onCheckedChange={setRecovery} />
+          <Label htmlFor="nc-recovery">失败后恢复时也通知</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Switch id="nc-enabled" checked={enabled} onCheckedChange={setEnabled} />
+          <Label htmlFor="nc-enabled">启用</Label>
+        </div>
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary">
+            保存
+          </Button>
+          <Button onClick={onCancel}>取消</Button>
+        </div>
+      </form>
+    </Card>
   )
 }
 
 export function Notify() {
-  const [list, setList] = useState<NotifyChannel[]>([])
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+  const channels = useNotifyChannels()
   const [editing, setEditing] = useState<NotifyChannel | 'new' | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-  const [msg, setMsg] = useState<Record<string, string>>({})
+  const [formErr, setFormErr] = useState<string | null>(null)
 
-  const load = useCallback(() => {
-    api.listNotifyChannels().then(setList).catch((e) => setErr(e.message))
-  }, [])
-  useEffect(load, [load])
+  const refresh = () => qc.invalidateQueries({ queryKey: qk.notifyChannels })
 
   async function save(input: NotifyChannelInput) {
-    setErr(null)
+    setFormErr(null)
     try {
       if (editing === 'new') await api.createNotifyChannel(input)
       else if (editing) await api.updateNotifyChannel(editing.id, input)
       setEditing(null)
-      load()
+      toast.success('已保存通知渠道')
+      await refresh()
     } catch (e) {
-      setErr((e as Error).message)
+      setFormErr((e as Error).message)
     }
   }
   async function remove(c: NotifyChannel) {
-    if (!confirm(`删除通知渠道「${c.name}」？`)) return
+    const ok = await confirm({
+      title: `删除通知渠道「${c.name}」？`,
+      confirmText: '删除',
+      danger: true,
+    })
+    if (!ok) return
     try {
       await api.deleteNotifyChannel(c.id)
-      load()
+      toast.success(`已删除「${c.name}」`)
+      await refresh()
     } catch (e) {
-      setErr((e as Error).message)
+      toast.error(`无法删除「${c.name}」：${(e as Error).message}`)
     }
   }
   async function test(c: NotifyChannel) {
-    setMsg((m) => ({ ...m, [c.id]: '发送中…' }))
+    const id = toast.loading(`正在向「${c.name}」发送测试通知…`)
     try {
       const r = await api.testNotifyChannel(c.id)
-      setMsg((m) => ({ ...m, [c.id]: r.ok ? '测试通知已发送' : `发送失败：${r.error}` }))
+      if (r.ok) toast.success('测试通知已发送', { id })
+      else toast.error(`发送失败：${r.error}`, { id })
     } catch (e) {
-      setMsg((m) => ({ ...m, [c.id]: `发送失败：${(e as Error).message}` }))
+      toast.error(`发送失败：${(e as Error).message}`, { id })
     }
   }
 
   if (editing) {
     return (
-      <>
-        <PageHeader title={editing === 'new' ? '新建通知渠道' : '编辑通知渠道'} />
+      <div className="flex flex-col gap-3">
+        <h2 className="text-base font-semibold">{editing === 'new' ? '新建通知渠道' : '编辑通知渠道'}</h2>
         <ChannelForm
           key={editing === 'new' ? 'new' : editing.id}
           initial={editing === 'new' ? undefined : editing}
           onSubmit={save}
           onCancel={() => {
             setEditing(null)
-            setErr(null)
+            setFormErr(null)
           }}
-          error={err}
+          error={formErr}
         />
-      </>
+      </div>
     )
   }
+
+  const list = channels.data ?? []
   return (
-    <>
-      <PageHeader
-        title="通知"
-        action={
-          <button className={primaryBtnCls} onClick={() => setEditing('new')}>
-            新建渠道
-          </button>
-        }
-      />
-      <ErrorBox message={err} />
-      {list.length === 0 ? (
-        <p className="text-sm text-gray-500">还没有通知渠道</p>
-      ) : (
-        <table className="w-full rounded border border-gray-200 bg-white text-sm">
-          <thead className="bg-gray-50 text-left text-gray-600">
-            <tr>
-              <th className="p-2">名称</th>
-              <th className="p-2">类型</th>
-              <th className="p-2">方式</th>
-              <th className="p-2">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map((c) => (
-              <tr key={c.id} className="border-t border-gray-100">
-                <td className="p-2">
-                  {c.name}
-                  {!c.enabled && <span className="ml-1 text-xs text-gray-400">（已停用）</span>}
-                </td>
-                <td className="p-2">{kindLabel[c.kind]}</td>
-                <td className="p-2">{modeLabel[c.mode]}</td>
-                <td className="p-2">
-                  <div className="flex items-center gap-2">
-                    <button className={btnCls} onClick={() => test(c)}>
-                      发送测试
-                    </button>
-                    <button className={btnCls} onClick={() => setEditing(c)}>
-                      编辑
-                    </button>
-                    <button className={dangerBtnCls} onClick={() => remove(c)}>
-                      删除
-                    </button>
-                    {msg[c.id] && <span className="text-xs text-gray-600">{msg[c.id]}</span>}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted">任务失败时通过飞书或 Webhook 通知你。</p>
+        <Button variant="primary" onClick={() => setEditing('new')}>
+          <Plus className="size-4" />
+          新建渠道
+        </Button>
+      </div>
+      {channels.error && (
+        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          加载失败：{channels.error.message}
+        </div>
       )}
-    </>
+      {channels.isPending ? (
+        <p className="text-sm text-muted">加载中…</p>
+      ) : list.length === 0 ? (
+        <Card className="p-8 text-center text-sm text-muted">还没有通知渠道</Card>
+      ) : (
+        <Card className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="border-b border-border text-left text-xs text-muted">
+              <tr>
+                <th className="px-3 py-2 font-medium">名称</th>
+                <th className="px-3 py-2 font-medium">类型</th>
+                <th className="px-3 py-2 font-medium">方式</th>
+                <th className="px-3 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((c) => (
+                <tr key={c.id} className="border-b border-border last:border-0 hover:bg-surface-hover">
+                  <td className="px-3 py-2">
+                    <span className="font-medium">{c.name}</span>
+                    {!c.enabled && <Badge className="ml-2">已停用</Badge>}
+                  </td>
+                  <td className="px-3 py-2">{kindLabel[c.kind]}</td>
+                  <td className="px-3 py-2">{modeLabel[c.mode]}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" onClick={() => test(c)}>
+                        <Send className="size-3.5" />
+                        发送测试
+                      </Button>
+                      <Button size="sm" onClick={() => setEditing(c)}>
+                        <Pencil className="size-3.5" />
+                        编辑
+                      </Button>
+                      <Button size="sm" onClick={() => remove(c)}>
+                        <Trash2 className="size-3.5" />
+                        删除
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+    </div>
   )
 }

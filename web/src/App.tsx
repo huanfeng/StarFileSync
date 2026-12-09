@@ -1,13 +1,15 @@
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
-import { Layout } from './components/Layout'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AppShell } from './components/shell/AppShell'
 import { Login, Setup } from './pages/Auth'
-import { Endpoints } from './pages/Endpoints'
 import { Browse } from './pages/Browse'
+import { Storage } from './pages/Storage'
 import { Notify } from './pages/Notify'
 import { Overview } from './pages/Overview'
-import { Runs } from './pages/Runs'
 import { Repos } from './pages/Repos'
-import { Tasks } from './pages/Tasks'
+import { Runs } from './pages/Runs'
+import { TaskEdit } from './pages/tasks/TaskEdit'
+import { TaskList } from './pages/tasks/TaskList'
+import { TaskWizard } from './pages/tasks/TaskWizard'
 
 export default function App() {
   return (
@@ -15,14 +17,17 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/setup" element={<Setup />} />
-        <Route element={<Layout />}>
+        <Route element={<AppShell />}>
           <Route index element={<Overview />} />
-          <Route path="tasks" element={<Tasks />} />
-          <Route path="repos" element={<Repos />} />
-          <Route path="endpoints" element={<Endpoints />} />
-          <Route path="runs" element={<Runs />} />
+          <Route path="tasks" element={<TaskList />} />
+          <Route path="tasks/new" element={<TaskWizard />} />
+          <Route path="tasks/:id" element={<TaskEdit />} />
           <Route path="browse" element={<Browse />} />
+          <Route path="runs" element={<Runs />} />
+          <Route path="storage" element={<Storage />} />
+          <Route path="repos" element={<Repos />} />
           <Route path="notify" element={<Notify />} />
+          <Route path="endpoints" element={<Navigate to="/storage" replace />} />
         </Route>
       </Routes>
     </BrowserRouter>

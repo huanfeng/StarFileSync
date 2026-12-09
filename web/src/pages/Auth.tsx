@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
-import { ErrorBox, Field, inputCls, primaryBtnCls } from '../components/ui'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { Field } from '../components/ui/field'
+import { Input } from '../components/ui/input'
 
 function AuthShell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gray-50">
-      <div className="w-80 rounded border border-gray-200 bg-white p-6">
-        <h1 className="mb-4 text-lg font-semibold text-gray-900">{title}</h1>
+    <div className="flex min-h-screen items-center justify-center bg-bg p-4 text-text">
+      <Card className="w-full max-w-sm p-6">
+        <h1 className="mb-4 text-lg font-semibold">{title}</h1>
         {children}
-      </div>
+      </Card>
     </div>
   )
 }
@@ -33,17 +36,21 @@ export function Setup() {
   }
   return (
     <AuthShell title="设置管理员密码">
-      <form onSubmit={submit}>
-        <ErrorBox message={err} />
-        <Field label="密码" htmlFor="pw">
-          <input id="pw" type="password" autoComplete="new-password" className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)} />
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        {err && (
+          <div role="alert" className="rounded-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+            {err}
+          </div>
+        )}
+        <Field label="密码">
+          <Input id="pw" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
         </Field>
-        <Field label="确认密码" htmlFor="pw2">
-          <input id="pw2" type="password" autoComplete="new-password" className={inputCls} value={pw2} onChange={(e) => setPw2(e.target.value)} />
+        <Field label="确认密码">
+          <Input id="pw2" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
         </Field>
-        <button type="submit" className={primaryBtnCls + ' w-full'}>
+        <Button type="submit" variant="primary" className="w-full">
           完成设置
-        </button>
+        </Button>
       </form>
     </AuthShell>
   )
@@ -69,14 +76,18 @@ export function Login() {
   }
   return (
     <AuthShell title="登录 wind-filesync">
-      <form onSubmit={submit}>
-        <ErrorBox message={err} />
-        <Field label="密码" htmlFor="pw">
-          <input id="pw" type="password" autoFocus className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)} />
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        {err && (
+          <div role="alert" className="rounded-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+            {err}
+          </div>
+        )}
+        <Field label="密码">
+          <Input id="pw" type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
         </Field>
-        <button type="submit" className={primaryBtnCls + ' w-full'}>
+        <Button type="submit" variant="primary" className="w-full">
           登录
-        </button>
+        </Button>
       </form>
     </AuthShell>
   )
