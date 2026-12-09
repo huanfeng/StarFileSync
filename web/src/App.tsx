@@ -2,7 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/shell/AppShell'
 import { Login, Setup } from './pages/Auth'
 import { Browse } from './pages/Browse'
-import { Endpoints } from './pages/Endpoints'
+import { Storage } from './pages/Storage'
 import { Notify } from './pages/Notify'
 import { Overview } from './pages/Overview'
 import { Placeholder } from './pages/Placeholder'
@@ -23,7 +23,7 @@ export default function App() {
           <Route path="tasks/:id" element={<Placeholder title="任务详情" />} />
           <Route path="browse" element={<Browse />} />
           <Route path="runs" element={<Runs />} />
-          <Route path="storage" element={<Endpoints />} />
+          <Route path="storage" element={<Storage />} />
           <Route path="repos" element={<Repos />} />
           <Route path="notify" element={<Notify />} />
           <Route path="endpoints" element={<Navigate to="/storage" replace />} />

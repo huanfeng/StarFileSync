@@ -9,6 +9,17 @@ export interface Endpoint {
   secrets: Record<string, string>
 }
 export type EndpointInput = Omit<Endpoint, 'id'>
+/** 未保存的存储位置配置；编辑时带 id，秘密值为 ****** 表示沿用已存的值 */
+export type EndpointDraft = EndpointInput & { id?: string }
+
+/** 目录浏览结果：只含目录。出错时 error 非空；路径不存在时 notFound=true */
+export interface DirListing {
+  path: string
+  entries: { name: string; dir: true }[]
+  truncated?: boolean
+  notFound?: boolean
+  error?: string
+}
 
 export interface Repo {
   id: string
@@ -196,10 +207,21 @@ export const api = {
   createEndpoint: (e: EndpointInput) => request<Endpoint>('POST', '/api/endpoints', e),
   updateEndpoint: (id: string, e: EndpointInput) => request<Endpoint>('PUT', `/api/endpoints/${id}`, e),
   deleteEndpoint: (id: string) => request<void>('DELETE', `/api/endpoints/${id}`),
-  probeEndpoint: (id: string) => request<{ ok: boolean; error: string }>('POST', `/api/endpoints/${id}/probe`),
+  probeEndpoint: (id: string) =>
+    request<{ ok: boolean; error: string; note?: string }>('POST', `/api/endpoints/${id}/probe`),
+  testEndpoint: (d: EndpointDraft) =>
+    request<{ ok: boolean; error: string; note?: string }>('POST', '/api/endpoints/test', d),
+  browseEndpoint: (b: { endpoint?: EndpointDraft; endpointId?: string; path: string }) =>
+    request<DirListing>('POST', '/api/endpoints/browse', b),
+  browseLocal: (path: string) => request<DirListing>('GET', `/api/fs/local?path=${encodeURIComponent(path)}`),
 
   listRepos: () => request<Repo[]>('GET', '/api/repos'),
   createRepo: (r: RepoInput) => request<Repo>('POST', '/api/repos', r),
+  locateRepo: (endpointId: string, subPath: string) =>
+    request<{ registered: string | null; exists: boolean; error?: string }>(
+      'GET',
+      `/api/repos/locate?endpointId=${encodeURIComponent(endpointId)}&subPath=${encodeURIComponent(subPath)}`,
+    ),
   deleteRepo: (id: string) => request<void>('DELETE', `/api/repos/${id}`),
   repoRecovery: (id: string) => request<string>('GET', `/api/repos/${id}/recovery`, undefined, { text: true }),
 
