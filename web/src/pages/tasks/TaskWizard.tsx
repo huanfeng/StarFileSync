@@ -18,6 +18,7 @@ import {
   buildTaskInput,
   defaultTaskName,
   initialWizardState,
+  isAdvancedValid,
   isMirrorTargetsValid,
   isRepoChoiceReady,
   isScheduleValid,
@@ -37,15 +38,15 @@ const steps = [
 ]
 
 const alreadyExistsMessage = '该位置已有备份库，请改为连接'
+const registeredMessage = '该位置已登记备份库，已改为复用'
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** 建库时位置上其实已有 kopia 库：后端返回 409，或 kopia 的「已初始化/已存在」类错误 */
-function isAlreadyExists(e: unknown): boolean {
-  if (e instanceof ApiError && e.status === 409) return true
-  return /already|exists|已存在|已有/i.test(errMsg(e))
+/** 建库时后端返回 409：位置已登记，或位置上已有 kopia 库 */
+function isConflict(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409
 }
 
 function repoText(c: RepoChoice, reuseName?: string): string {
@@ -128,7 +129,7 @@ export function TaskWizard() {
       case 4:
         return isScheduleValid(s.schedule)
       default:
-        return s.name.trim() !== ''
+        return s.name.trim() !== '' && isAdvancedValid(s)
     }
   }
   const reachable = (n: number) => n <= step || Array.from({ length: n - 1 }, (_, i) => i + 1).every(stepValid)
@@ -165,9 +166,19 @@ export function TaskWizard() {
             patch({ repo: { kind: 'reuse', repoId: r.id } })
             void qc.invalidateQueries({ queryKey: qk.repos })
           } catch (e) {
-            if (mode === 'create' && isAlreadyExists(e)) {
-              patch({ repo: { kind: 'connect', password: c.password } })
-              setRepoError(alreadyExistsMessage)
+            if (isConflict(e)) {
+              // 409：重新检测一次，按真实状态改选「复用」或「连接」
+              const loc = await api.locateRepo(target.endpointId, subPath).catch(() => null)
+              if (loc?.registered) {
+                patch({ repo: { kind: 'reuse', repoId: loc.registered } })
+                void qc.invalidateQueries({ queryKey: qk.repos })
+                setRepoError(registeredMessage)
+              } else if (mode === 'create') {
+                patch({ repo: { kind: 'connect', password: c.password } })
+                setRepoError(alreadyExistsMessage)
+              } else {
+                setRepoError(errMsg(e))
+              }
             } else {
               setRepoError(errMsg(e))
             }

@@ -20,6 +20,7 @@ export interface PathPickerProps {
 }
 
 // 路径约定：local 源为绝对路径（根为 "/"）；其它源为相对端点根的路径，根为 ""，无前导 "/"
+// 已知限制：Windows 盘符路径（C:\\...）暂不支持浏览（会被规范成 "/C:/..."），手输路径可用，留到 M3。
 function normalize(source: PickerSource, p: string): string {
   const segs = p.split('/').filter(Boolean)
   return source.kind === 'local' ? '/' + segs.join('/') : segs.join('/')

@@ -108,6 +108,31 @@ describe('TaskEdit 镜像', () => {
   })
 })
 
+describe('TaskEdit 来源切换与高级选项约束', () => {
+  it('来源从本机切到存储位置（及反向）时清空源路径', async () => {
+    renderAt('/tasks/t1')
+    expect(await screen.findByLabelText('源路径')).toHaveValue('/photos')
+    await userEvent.click(screen.getByRole('radio', { name: '存储位置' }))
+    expect(screen.getByLabelText('源路径')).toHaveValue('')
+    await userEvent.type(screen.getByLabelText('源路径'), 'pics')
+    await userEvent.click(screen.getByRole('radio', { name: '本机' }))
+    expect(screen.getByLabelText('源路径')).toHaveValue('')
+  })
+
+  it.each([
+    ['至少 N 个文件', '0', '至少为 1'],
+    ['且超过 X%', '0', '须大于 0'],
+    ['回收站保留天数', '4000', '须在 0 到 3650 之间'],
+  ])('%s 不合法时显示原因并禁用保存', async (label, value, msg) => {
+    renderAt('/tasks/t1')
+    const input = await screen.findByLabelText(label)
+    await userEvent.clear(input)
+    await userEvent.type(input, value)
+    expect(screen.getByText(msg)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+  })
+})
+
 describe('TaskEdit 备份', () => {
   it('可勾选多个备份库，提交只带备份字段', async () => {
     const update = vi.spyOn(api, 'updateTask').mockResolvedValue(backupTask)

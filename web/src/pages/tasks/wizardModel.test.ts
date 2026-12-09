@@ -4,6 +4,7 @@ import {
   buildTaskInput,
   defaultTaskName,
   initialWizardState,
+  isAdvancedValid,
   isRepoChoiceReady,
   isSourceValid,
   repoChoiceFromLocate,
@@ -159,5 +160,24 @@ describe('stateFromTask', () => {
     expect(s.mirror).toEqual({ deleteMinFiles: 20, deleteRatio: 0.25, trashDays: 7 })
     expect(s.schedule).toEqual({ kind: 'daily', at: '03:00' })
     expect(buildTaskInput(s, null).mirrorTargets).toEqual([{ endpointId: 'e1', subPath: 'x' }])
+  })
+})
+
+describe('isAdvancedValid', () => {
+  const mirror = (m: Partial<WizardState['mirror']>): WizardState => {
+    const s = { ...initialWizardState(), mode: 'mirror' as const }
+    return { ...s, mirror: { ...s.mirror, ...m } }
+  }
+  it('默认值合法', () => expect(isAdvancedValid(mirror({}))).toBe(true))
+  it('deleteMinFiles < 1 不合法', () => expect(isAdvancedValid(mirror({ deleteMinFiles: 0 }))).toBe(false))
+  it('deleteRatio <= 0 不合法', () => expect(isAdvancedValid(mirror({ deleteRatio: 0 }))).toBe(false))
+  it('trashDays 超出 0..3650 不合法', () => {
+    expect(isAdvancedValid(mirror({ trashDays: -1 }))).toBe(false)
+    expect(isAdvancedValid(mirror({ trashDays: 3651 }))).toBe(false)
+    expect(isAdvancedValid(mirror({ trashDays: 3650 }))).toBe(true)
+  })
+  it('备份模式不受镜像参数约束', () => {
+    const s = mirror({ deleteMinFiles: 0 })
+    expect(isAdvancedValid({ ...s, mode: 'backup' })).toBe(true)
   })
 })

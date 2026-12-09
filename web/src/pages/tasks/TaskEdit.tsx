@@ -19,6 +19,7 @@ import { MirrorTargets } from './sections/TargetSection'
 import {
   buildTaskInput,
   endpointLabel,
+  isAdvancedValid,
   isMirrorTargetsValid,
   isScheduleValid,
   isSourceValid,
@@ -72,6 +73,7 @@ function EditForm({ task }: { task: Task }) {
   const valid =
     s.name.trim() !== '' &&
     isSourceValid(s, remote) &&
+    isAdvancedValid(s) &&
     isScheduleValid(s.schedule) &&
     (backup ? repoIds.length > 0 : isMirrorTargetsValid(s))
 

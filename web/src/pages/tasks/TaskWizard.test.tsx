@@ -152,7 +152,9 @@ describe('TaskWizard 备份', () => {
   })
 
   it('创建时位置上已有库：切到连接模式并提示', async () => {
-    vi.spyOn(api, 'locateRepo').mockResolvedValue({ registered: null, exists: false })
+    vi.spyOn(api, 'locateRepo')
+      .mockResolvedValueOnce({ registered: null, exists: false })
+      .mockResolvedValue({ registered: null, exists: true })
     vi.spyOn(api, 'createRepo').mockRejectedValueOnce(new ApiError(409, 'repository already initialized'))
     const create = vi.spyOn(api, 'createTask')
     renderWizard()
@@ -167,6 +169,40 @@ describe('TaskWizard 备份', () => {
     expect(screen.getByText(/检测到已有备份库/)).toBeInTheDocument()
     expect(screen.queryByLabelText('确认密码')).not.toBeInTheDocument()
     expect(create).not.toHaveBeenCalled()
+  })
+
+  it('创建时 409 且位置已登记：改为复用并提示', async () => {
+    vi.spyOn(api, 'locateRepo')
+      .mockResolvedValueOnce({ registered: null, exists: false })
+      .mockResolvedValue({ registered: 'r7', exists: true })
+    vi.spyOn(api, 'createRepo').mockRejectedValueOnce(new ApiError(409, '该位置已登记'))
+    const create = vi.spyOn(api, 'createTask')
+    renderWizard()
+    await toTargetStep('备份')
+    await pickStorage()
+    await userEvent.type(await screen.findByLabelText('备份库密码'), 'pw')
+    await userEvent.type(screen.getByLabelText('确认密码'), 'pw')
+    await next()
+    await next()
+    await userEvent.click(screen.getByRole('button', { name: '创建' }))
+    expect(await screen.findByText('该位置已登记备份库，已改为复用')).toBeInTheDocument()
+    expect(screen.queryByLabelText('备份库密码')).not.toBeInTheDocument()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('非 409 的错误即使含 already 字样也只显示原文，不切换模式', async () => {
+    vi.spyOn(api, 'locateRepo').mockResolvedValue({ registered: null, exists: false })
+    vi.spyOn(api, 'createRepo').mockRejectedValueOnce(new ApiError(500, 'file already closed'))
+    renderWizard()
+    await toTargetStep('备份')
+    await pickStorage()
+    await userEvent.type(await screen.findByLabelText('备份库密码'), 'pw')
+    await userEvent.type(screen.getByLabelText('确认密码'), 'pw')
+    await next()
+    await next()
+    await userEvent.click(screen.getByRole('button', { name: '创建' }))
+    expect(await screen.findByText('file already closed')).toBeInTheDocument()
+    expect(screen.getByLabelText('确认密码')).toBeInTheDocument()
   })
 
   it('连接密码错误：停在第 3 步，在密码框下显示错误', async () => {

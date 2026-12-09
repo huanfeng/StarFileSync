@@ -6,7 +6,7 @@ import { Input } from '../../../components/ui/input'
 import { Label } from '../../../components/ui/label'
 import { Switch } from '../../../components/ui/switch'
 import { cn } from '../../../lib/cn'
-import { defaultRetention, type WizardState } from '../wizardModel'
+import { advancedErrors, defaultRetention, type WizardState } from '../wizardModel'
 
 const retentionFields: { key: keyof Retention; label: string }[] = [
   { key: 'keepLatest', label: '保留最近 N 个' },
@@ -49,6 +49,7 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
   const retainId = useId()
   const m = state.mirror
   // 界面上按百分比显示删除比例
+  const err = advancedErrors(state)
   const percent = Math.round(m.deleteRatio * 10000) / 100
   return (
     <div className="flex flex-col gap-4">
@@ -66,7 +67,7 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
           <div className="flex flex-col gap-2">
             <span className="text-sm font-medium">删除防护</span>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="至少 N 个文件">
+              <Field label="至少 N 个文件" error={err.deleteMinFiles}>
                 <Input
                   type="number"
                   min={1}
@@ -74,7 +75,7 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
                   onChange={(e) => onChange({ mirror: { ...m, deleteMinFiles: Number(e.target.value) } })}
                 />
               </Field>
-              <Field label="且超过 X%" hint="默认 10%">
+              <Field label="且超过 X%" hint="默认 10%" error={err.deleteRatio}>
                 <Input
                   type="number"
                   min={0.1}
@@ -90,7 +91,11 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
               0；不改动则默认 50 个、10%）
             </p>
           </div>
-          <Field label="回收站保留天数" hint="0 = 关闭回收站；开启后被覆盖或删除的文件保留这么多天（最多 3650）">
+          <Field
+            label="回收站保留天数"
+            hint="0 = 关闭回收站；开启后被覆盖或删除的文件保留这么多天（最多 3650）"
+            error={err.trashDays}
+          >
             <Input
               type="number"
               min={0}

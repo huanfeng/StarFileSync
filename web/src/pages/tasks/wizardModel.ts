@@ -107,6 +107,21 @@ export function isSourceValid(s: WizardState, remote: boolean): boolean {
   return isAbsolutePath(s.source.path.trim())
 }
 
+/** 高级选项里镜像参数的校验错误（备份模式没有约束）；全部合法时各项为 undefined */
+export function advancedErrors(s: WizardState): { deleteMinFiles?: string; deleteRatio?: string; trashDays?: string } {
+  if (s.mode !== 'mirror') return {}
+  const m = s.mirror
+  const e: { deleteMinFiles?: string; deleteRatio?: string; trashDays?: string } = {}
+  if (!(m.deleteMinFiles >= 1)) e.deleteMinFiles = '至少为 1'
+  if (!(m.deleteRatio > 0)) e.deleteRatio = '须大于 0'
+  if (!(m.trashDays >= 0 && m.trashDays <= 3650)) e.trashDays = '须在 0 到 3650 之间'
+  return e
+}
+
+export function isAdvancedValid(s: WizardState): boolean {
+  return Object.keys(advancedErrors(s)).length === 0
+}
+
 export function isMirrorTargetsValid(s: WizardState): boolean {
   return s.mirrorTargets.length > 0 && s.mirrorTargets.every((t) => t.endpointId !== '')
 }

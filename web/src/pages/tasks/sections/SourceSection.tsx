@@ -25,8 +25,9 @@ export function SourceSection({ source, onChange, remote, onRemoteChange }: Sour
           const r = v === 'remote'
           if (r === remote) return
           onRemoteChange(r)
-          // 本机源的 endpointId 必须为空；切到存储位置时等用户选择
-          if (!r) onChange({ ...source, endpointId: '' })
+          // 本机路径与存储位置下的子路径含义不同，切换来源类型时清空路径；
+          // 本机源的 endpointId 必须为空，切到存储位置时等用户选择
+          onChange({ ...source, path: '', endpointId: '' })
         }}
       />
       {remote && (

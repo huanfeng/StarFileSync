@@ -19,13 +19,13 @@ export function Repos() {
   const [busy, setBusy] = useState(false)
   const [formErr, setFormErr] = useState<string | null>(null)
 
-  async function connect(input: RepoInput) {
+  async function submitRepo(input: RepoInput) {
     setFormErr(null)
     setBusy(true)
     try {
       await api.createRepo(input)
       setAdding(false)
-      toast.success(`已连接备份库「${input.name}」`)
+      toast.success(`${input.mode === 'create' ? '已新建' : '已连接'}备份库「${input.name}」`)
       await qc.invalidateQueries({ queryKey: qk.repos })
     } catch (e) {
       setFormErr((e as Error).message)
@@ -73,7 +73,7 @@ export function Repos() {
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm text-muted">
-          备份库是存储位置上加密、去重、保留多个版本的备份数据。新建备份任务时会自动创建；这里可以连接已有的备份库。
+          备份库是存储位置上加密、去重、保留多个版本的备份数据。新建备份任务时会自动创建；这里可以新建备份库，或连接已有的备份库。
         </p>
         <Button
           variant="primary"
@@ -83,7 +83,7 @@ export function Repos() {
           }}
         >
           <Link2 className="size-4" />
-          连接已有备份库
+          新建 / 连接备份库
         </Button>
       </div>
       {loadError && (
@@ -145,7 +145,7 @@ export function Repos() {
         open={adding}
         onOpenChange={setAdding}
         endpoints={endpoints.data ?? []}
-        onSubmit={connect}
+        onSubmit={submitRepo}
         error={formErr}
         busy={busy}
       />

@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field } from './ui/field'
 import { Input } from './ui/input'
 import { SelectItem } from './ui/select'
+import { Segmented } from '../pages/tasks/sections/controls'
 
 export interface RepoFormProps {
   open: boolean
@@ -17,14 +18,14 @@ export interface RepoFormProps {
   busy?: boolean
 }
 
-/** 连接已有备份库的弹窗。新建备份库走「新建任务」向导，这里不提供 */
+/** 新建 / 连接备份库的弹窗（新建需确认密码） */
 export function RepoForm({ open, onOpenChange, ...rest }: RepoFormProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>连接已有备份库</DialogTitle>
-          <DialogDescription>把存储位置上已经存在的备份库登记到本机，需要输入创建时设置的备份库密码。</DialogDescription>
+          <DialogTitle>新建或连接备份库</DialogTitle>
+          <DialogDescription>在存储位置上新建一个备份库，或把已经存在的备份库登记到本机（需要创建时设置的备份库密码）。</DialogDescription>
         </DialogHeader>
         {/* 弹窗关闭时内容卸载，表单状态随之重置 */}
         <Body {...rest} onCancel={() => onOpenChange(false)} />
@@ -44,13 +45,18 @@ function Body({
   const [endpointId, setEndpointId] = useState(endpoints[0]?.id ?? '')
   const [subPath, setSubPath] = useState('')
   const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [mode, setMode] = useState<'create' | 'connect'>('create')
 
-  const canSubmit = !busy && name.trim() !== '' && endpointId !== '' && password !== ''
+  const creating = mode === 'create'
+  const mismatch = creating && confirm !== '' && confirm !== password
+  const canSubmit =
+    !busy && name.trim() !== '' && endpointId !== '' && password !== '' && (!creating || confirm === password)
 
   function submit(ev: FormEvent) {
     ev.preventDefault()
     if (!canSubmit) return
-    onSubmit({ name: name.trim(), endpointId, subPath: subPath.trim(), password, mode: 'connect' })
+    onSubmit({ name: name.trim(), endpointId, subPath: subPath.trim(), password, mode })
   }
 
   return (
@@ -60,6 +66,15 @@ function Body({
           {error}
         </div>
       )}
+      <Segmented
+        label="备份库处理方式"
+        value={mode}
+        options={[
+          { value: 'create', label: '新建' },
+          { value: 'connect', label: '连接已有' },
+        ]}
+        onChange={(v) => setMode(v as 'create' | 'connect')}
+      />
       <Field label="名称">
         <Input value={name} onChange={(e) => setName(e.target.value)} />
       </Field>
@@ -84,13 +99,18 @@ function Body({
         source={endpointId ? { kind: 'endpoint', endpointId } : null}
         hint="备份库在存储位置下的子目录，可留空"
       />
-      <Field label="备份库密码">
+      <Field label="备份库密码" hint={creating ? '用于加密备份，密码丢失无法恢复，请妥善保存' : undefined}>
         <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
+      {creating && (
+        <Field label="确认密码" error={mismatch ? '两次输入的密码不一致' : undefined}>
+          <Input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        </Field>
+      )}
       <DialogFooter>
         <Button onClick={onCancel}>取消</Button>
         <Button type="submit" variant="primary" disabled={!canSubmit}>
-          连接备份库
+          {creating ? '新建备份库' : '连接备份库'}
         </Button>
       </DialogFooter>
     </form>
