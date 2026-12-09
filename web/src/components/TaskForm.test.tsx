@@ -35,6 +35,12 @@ describe('TaskForm', () => {
     expect(got.mirror).toEqual({ deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 })
   })
 
+  it('删除防护的最少文件数输入至少为 1（0 会被后端当作默认值 50）', async () => {
+    setup()
+    await userEvent.click(screen.getByLabelText('镜像'))
+    expect(screen.getByLabelText('至少 N 个文件')).toHaveAttribute('min', '1')
+  })
+
   it('删除防护百分比转换为比例', async () => {
     const onSubmit = setup()
     await userEvent.type(screen.getByLabelText('名称'), 'm')

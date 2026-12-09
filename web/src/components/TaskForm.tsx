@@ -323,7 +323,7 @@ export function TaskForm({
                 <input
                   id="mirror-min"
                   type="number"
-                  min={0}
+                  min={1}
                   className={inputCls}
                   value={minFiles}
                   onChange={(e) => setMinFiles(Number(e.target.value))}
@@ -344,7 +344,7 @@ export function TaskForm({
             </div>
             <p className="text-xs text-gray-500">
               计划删除的文件数同时达到「至少 N 个」且超过目标现有文件的 X%
-              时，任务暂停并等待确认（比例须大于 0；不改动则默认 10%）
+              时，任务暂停并等待确认（N 至少为 1，比例须大于 0；不改动则默认 50 个、10%）
             </p>
           </div>
           <Field
