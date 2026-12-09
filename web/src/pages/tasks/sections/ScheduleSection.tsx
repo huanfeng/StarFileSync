@@ -3,7 +3,7 @@ import type { Schedule } from '../../../api'
 import { Input } from '../../../components/ui/input'
 import { Label } from '../../../components/ui/label'
 import { Switch } from '../../../components/ui/switch'
-import { NativeSelect } from './controls'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select'
 
 const kinds: { kind: Schedule['kind']; label: string }[] = [
   { kind: 'manual', label: '手动' },
@@ -32,31 +32,31 @@ function defaults(kind: Schedule['kind']): Schedule {
 export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange(s: Schedule): void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <NativeSelect
-        aria-label="调度方式"
-        className="w-auto"
-        value={value.kind}
-        onChange={(e) => onChange(defaults(e.target.value as Schedule['kind']))}
-      >
-        {kinds.map((k) => (
-          <option key={k.kind} value={k.kind}>
-            {k.label}
-          </option>
-        ))}
-      </NativeSelect>
-      {value.kind === 'weekly' && (
-        <NativeSelect
-          aria-label="星期"
-          className="w-auto"
-          value={value.weekday ?? 0}
-          onChange={(e) => onChange({ ...value, weekday: Number(e.target.value) })}
-        >
-          {weekdays.map((w, i) => (
-            <option key={i} value={i}>
-              {w}
-            </option>
+      <Select value={value.kind} onValueChange={(k) => onChange(defaults(k as Schedule['kind']))}>
+        <SelectTrigger aria-label="调度方式" className="w-32">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {kinds.map((k) => (
+            <SelectItem key={k.kind} value={k.kind}>
+              {k.label}
+            </SelectItem>
           ))}
-        </NativeSelect>
+        </SelectContent>
+      </Select>
+      {value.kind === 'weekly' && (
+        <Select value={String(value.weekday ?? 0)} onValueChange={(w) => onChange({ ...value, weekday: Number(w) })}>
+          <SelectTrigger aria-label="星期" className="w-24">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {weekdays.map((w, i) => (
+              <SelectItem key={i} value={String(i)}>
+                {w}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       )}
       {(value.kind === 'daily' || value.kind === 'weekly') && (
         <Input

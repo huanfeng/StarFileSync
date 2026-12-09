@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type Endpoint, type Task } from '../../api'
+import { selectOption } from '../../test-utils'
 import { TaskWizard } from './TaskWizard'
 
 const nas: Endpoint = { id: 'e1', name: 'NAS', kind: 'smb', path: 'Public', params: { host: 'nas' }, secrets: {} }
@@ -51,10 +52,9 @@ async function toTargetStep(mode: '备份' | '镜像', src = '/src') {
   await next()
 }
 
-async function pickStorage(label = '存储位置', id = 'e1') {
-  const sel = await screen.findByLabelText(label)
-  await screen.findByRole('option', { name: 'NAS' })
-  await userEvent.selectOptions(sel, id)
+async function pickStorage(label = '存储位置', name = 'NAS') {
+  await screen.findByLabelText(label)
+  await selectOption(label, name)
 }
 
 describe('TaskWizard 镜像', () => {
@@ -193,25 +193,21 @@ describe('TaskWizard 新的存储位置', () => {
     })
     renderWizard()
     await toTargetStep('镜像')
-    const sel = await screen.findByLabelText('存储位置')
-    await screen.findByRole('option', { name: 'NAS' })
-    await userEvent.selectOptions(sel, '+ 新的存储位置…')
+    await pickStorage('存储位置', '+ 新的存储位置…')
     expect(await screen.findByRole('heading', { name: '新建存储位置' })).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText('名称'), '移动硬盘')
     await userEvent.type(screen.getByLabelText('目录（绝对路径）'), '/mnt/usb')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(screen.getByLabelText('存储位置')).toHaveValue('e9'))
-    expect(screen.getByRole('option', { name: '移动硬盘' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('存储位置')).toHaveTextContent('移动硬盘'))
   })
 
   it('第 2 步选存储位置作为源时同样可以新建', async () => {
     renderWizard()
     await next()
     await userEvent.click(screen.getByRole('radio', { name: '存储位置' }))
-    const sel = await screen.findByLabelText('源存储位置')
+    await userEvent.click(await screen.findByLabelText('源存储位置'))
     await screen.findByRole('option', { name: 'NAS' })
-    expect(screen.getByRole('option', { name: '+ 新的存储位置…' })).toBeInTheDocument()
-    await userEvent.selectOptions(sel, '+ 新的存储位置…')
+    await userEvent.click(screen.getByRole('option', { name: '+ 新的存储位置…' }))
     expect(await screen.findByRole('heading', { name: '新建存储位置' })).toBeInTheDocument()
   })
 })

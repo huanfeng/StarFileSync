@@ -1,27 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { forwardRef, useId, useState, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Endpoint } from '../../../api'
 import { EndpointDialog } from '../../../components/EndpointDialog'
-import { Label } from '../../../components/ui/label'
+import { SelectField } from '../../../components/SelectField'
+import { SelectItem } from '../../../components/ui/select'
 import { cn } from '../../../lib/cn'
 import { qk, useEndpoints } from '../../../lib/queries'
-
-/** 原生下拉框，样式与 Input 一致（原生控件对键盘与测试都更可靠） */
-export const NativeSelect = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function NativeSelect(
-  { className, ...props },
-  ref,
-) {
-  return (
-    <select
-      ref={ref}
-      className={cn(
-        'h-8 w-full rounded-sm border border-border bg-surface px-2 text-sm text-text outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-50',
-        className,
-      )}
-      {...props}
-    />
-  )
-})
 
 /** 分段式单选（role=radio），与存储位置弹窗的类型选择一致 */
 export function Segmented<T extends string>({
@@ -73,7 +57,6 @@ export function EndpointSelect({
   onChange(id: string): void
   hint?: ReactNode
 }) {
-  const id = useId()
   const qc = useQueryClient()
   const endpoints = useEndpoints()
   const [dialog, setDialog] = useState(false)
@@ -89,29 +72,25 @@ export function EndpointSelect({
 
   return (
     <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
-      <NativeSelect
-        id={id}
+      <SelectField
+        label={label}
+        hint={endpoints.error ? undefined : hint}
+        placeholder={endpoints.isPending ? '加载中…' : '请选择存储位置'}
         value={value}
-        onChange={(ev) => (ev.target.value === NEW ? setDialog(true) : onChange(ev.target.value))}
+        onValueChange={(v) => (v === NEW ? setDialog(true) : onChange(v))}
       >
-        <option value="" disabled>
-          {endpoints.isPending ? '加载中…' : '请选择存储位置'}
-        </option>
         {list.map((e) => (
-          <option key={e.id} value={e.id}>
+          <SelectItem key={e.id} value={e.id}>
             {e.name}
-          </option>
+          </SelectItem>
         ))}
-        <option value={NEW}>+ 新的存储位置…</option>
-      </NativeSelect>
-      {endpoints.error ? (
+        <SelectItem value={NEW}>+ 新的存储位置…</SelectItem>
+      </SelectField>
+      {endpoints.error && (
         <p role="alert" className="text-xs text-danger">
           加载存储位置失败：{endpoints.error.message}
         </p>
-      ) : hint ? (
-        <p className="text-xs text-muted">{hint}</p>
-      ) : null}
+      )}
       <EndpointDialog open={dialog} onOpenChange={setDialog} onSaved={saved} />
     </div>
   )

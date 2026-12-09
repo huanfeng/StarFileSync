@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Endpoint, type Repo, type Task } from '../../api'
 import { ConfirmProvider } from '../../components/ui/confirm'
 import { TooltipProvider } from '../../components/ui/tooltip'
+import { selectOption } from '../../test-utils'
 import { TaskEdit } from './TaskEdit'
 import { TaskList } from './TaskList'
 
@@ -94,7 +95,7 @@ describe('TaskEdit 镜像', () => {
     expect(await screen.findByLabelText('文件变化时自动运行')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: '存储位置' }))
     expect(screen.queryByLabelText('文件变化时自动运行')).not.toBeInTheDocument()
-    await userEvent.selectOptions(screen.getByLabelText('源存储位置'), 'e1')
+    await selectOption('源存储位置', '本地盘')
     const src = screen.getByLabelText('源路径')
     await userEvent.clear(src)
     await userEvent.type(src, 'pics')
@@ -125,7 +126,8 @@ describe('TaskEdit 备份', () => {
   it('调度改为每周时用默认值', async () => {
     const update = vi.spyOn(api, 'updateTask').mockResolvedValue(backupTask)
     renderAt('/tasks/t2')
-    await userEvent.selectOptions(await screen.findByLabelText('调度方式'), '每周')
+    await screen.findByLabelText('调度方式')
+    await selectOption('调度方式', '每周')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
     expect(update.mock.calls[0][1].schedule).toEqual({ kind: 'weekly', weekday: 0, at: '04:00' })
