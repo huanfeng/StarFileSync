@@ -5,10 +5,11 @@ import { Browse } from './pages/Browse'
 import { Storage } from './pages/Storage'
 import { Notify } from './pages/Notify'
 import { Overview } from './pages/Overview'
-import { Placeholder } from './pages/Placeholder'
 import { Repos } from './pages/Repos'
 import { Runs } from './pages/Runs'
-import { Tasks } from './pages/Tasks'
+import { TaskEdit } from './pages/tasks/TaskEdit'
+import { TaskList } from './pages/tasks/TaskList'
+import { TaskWizard } from './pages/tasks/TaskWizard'
 
 export default function App() {
   return (
@@ -18,9 +19,9 @@ export default function App() {
         <Route path="/setup" element={<Setup />} />
         <Route element={<AppShell />}>
           <Route index element={<Overview />} />
-          <Route path="tasks" element={<Tasks />} />
-          <Route path="tasks/new" element={<Placeholder title="新建任务" />} />
-          <Route path="tasks/:id" element={<Placeholder title="任务详情" />} />
+          <Route path="tasks" element={<TaskList />} />
+          <Route path="tasks/new" element={<TaskWizard />} />
+          <Route path="tasks/:id" element={<TaskEdit />} />
           <Route path="browse" element={<Browse />} />
           <Route path="runs" element={<Runs />} />
           <Route path="storage" element={<Storage />} />

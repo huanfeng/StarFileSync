@@ -1,5 +1,9 @@
-import type { Schedule } from '../api'
-import { inputCls } from './ui'
+import { useId } from 'react'
+import type { Schedule } from '../../../api'
+import { Input } from '../../../components/ui/input'
+import { Label } from '../../../components/ui/label'
+import { Switch } from '../../../components/ui/switch'
+import { NativeSelect } from './controls'
 
 const kinds: { kind: Schedule['kind']; label: string }[] = [
   { kind: 'manual', label: '手动' },
@@ -25,12 +29,12 @@ function defaults(kind: Schedule['kind']): Schedule {
   }
 }
 
-export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange: (s: Schedule) => void }) {
+export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange(s: Schedule): void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <select
+      <NativeSelect
         aria-label="调度方式"
-        className={inputCls + ' !w-auto'}
+        className="w-auto"
         value={value.kind}
         onChange={(e) => onChange(defaults(e.target.value as Schedule['kind']))}
       >
@@ -39,11 +43,11 @@ export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange:
             {k.label}
           </option>
         ))}
-      </select>
+      </NativeSelect>
       {value.kind === 'weekly' && (
-        <select
+        <NativeSelect
           aria-label="星期"
-          className={inputCls + ' !w-auto'}
+          className="w-auto"
           value={value.weekday ?? 0}
           onChange={(e) => onChange({ ...value, weekday: Number(e.target.value) })}
         >
@@ -52,38 +56,68 @@ export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange:
               {w}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       )}
       {(value.kind === 'daily' || value.kind === 'weekly') && (
-        <input
+        <Input
           aria-label="时间"
           type="time"
-          className={inputCls + ' !w-auto'}
+          className="w-auto"
           value={value.at ?? '04:00'}
           onChange={(e) => onChange({ ...value, at: e.target.value })}
         />
       )}
       {value.kind === 'interval' && (
         <>
-          <span className="text-sm text-gray-600">每</span>
-          <input
+          <span className="text-sm text-muted">每</span>
+          <Input
             aria-label="间隔小时数"
             type="number"
             min={1}
-            className={inputCls + ' !w-20'}
+            className="w-20"
             value={value.hours ?? 1}
             onChange={(e) => onChange({ ...value, hours: Number(e.target.value) })}
           />
-          <span className="text-sm text-gray-600">小时</span>
+          <span className="text-sm text-muted">小时</span>
         </>
       )}
       {value.kind === 'cron' && (
-        <input
+        <Input
           aria-label="cron 表达式"
-          className={inputCls + ' !w-56 font-mono'}
+          className="w-56 font-mono"
           value={value.cron ?? ''}
           onChange={(e) => onChange({ ...value, cron: e.target.value })}
         />
+      )}
+    </div>
+  )
+}
+
+export interface ScheduleSectionProps {
+  schedule: Schedule
+  onScheduleChange(s: Schedule): void
+  watch: boolean
+  onWatchChange(w: boolean): void
+  /** 本机源才支持监听文件变化 */
+  localSource: boolean
+}
+
+/** 第 4 步：什么时候跑 */
+export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChange, localSource }: ScheduleSectionProps) {
+  const watchId = useId()
+  return (
+    <div className="flex flex-col gap-3">
+      <ScheduleEditor value={schedule} onChange={onScheduleChange} />
+      {localSource ? (
+        <div className="flex items-start gap-2">
+          <Switch id={watchId} checked={watch} onCheckedChange={onWatchChange} className="mt-0.5" />
+          <div>
+            <Label htmlFor={watchId}>文件变化时自动运行</Label>
+            <p className="text-xs text-muted">监听本机源目录，有改动时稍后自动运行一次；可与上面的计划同时使用</p>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-muted">源在存储位置上，不支持「文件变化时自动运行」。</p>
       )}
     </div>
   )
