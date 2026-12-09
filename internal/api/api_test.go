@@ -234,7 +234,13 @@ func TestAPI_RepoCreateConflict(t *testing.T) {
 	if _, code := e.repo(ep, "same", "pw"); code != 409 {
 		t.Fatalf("second = %d, want 409", code)
 	}
-	// connect 到已有仓库成功
+	// 同一位置已登记时 connect 也被拒绝；断开登记后可重新连接已有仓库
+	e.call("POST", "/api/repos", map[string]any{"name": "again", "endpointId": ep, "subPath": "same", "password": "pw", "mode": "connect"}, 409, nil)
+	var rl []struct {
+		ID string `json:"id"`
+	}
+	e.call("GET", "/api/repos", nil, 200, &rl)
+	e.call("DELETE", "/api/repos/"+rl[0].ID, nil, 204, nil)
 	e.call("POST", "/api/repos", map[string]any{"name": "again", "endpointId": ep, "subPath": "same", "password": "pw", "mode": "connect"}, 201, nil)
 	// 密码不会出现在列表里
 	code, b, _ := e.do("GET", "/api/repos", nil)
@@ -283,6 +289,8 @@ func TestAPI_RepoRetentionWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 同一位置只能登记一个库：先断开 r1（不删远端数据）再用 connect 连入
+	e.call("DELETE", "/api/repos/"+r1.ID, nil, 204, nil)
 	var r2 repoItem
 	e.call("POST", "/api/repos", map[string]any{"name": "cli", "endpointId": ep, "subPath": "w", "password": "pw", "mode": "connect"}, 201, &r2)
 	if !r2.RetentionWarning {

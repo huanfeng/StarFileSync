@@ -168,6 +168,14 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badf("endpoint %q does not exist", req.EndpointID))
 		return
 	}
+	// 同一位置（端点 + 规范化子路径）只登记一个备份库。
+	if dup, err := s.repoAt(r.Context(), req.EndpointID, cleanSub(req.SubPath)); err != nil {
+		writeErr(w, err)
+		return
+	} else if dup != nil {
+		writeErr(w, &conflict{msg: "该位置已登记备份库"})
+		return
+	}
 	// 仓库不能落在镜像目标里（或包含镜像目标）：镜像运行会删除目标端多出的文件。
 	if t, ok, err := s.mirrorTargetOverlapping(r.Context(), locationOf(ep, req.SubPath)); err != nil {
 		writeErr(w, err)

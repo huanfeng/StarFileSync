@@ -139,12 +139,6 @@ func newListing(path string, names []string, truncated bool) dirListing {
 	return l
 }
 
-// listLocalDirs 列服务器本机目录 abs（绝对路径）的子目录。
-// Task 2 会把它换成带 Docker 根目录白名单的本机列举实现；这里先用 rclone local。
-func listLocalDirs(ctx context.Context, abs string, limit int) ([]string, bool, error) {
-	return endpoint.ListDirs(ctx, endpoint.Endpoint{ID: "local", Name: "local", Kind: endpoint.KindLocal, Path: abs}, "", limit)
-}
-
 type browseReq struct {
 	Endpoint   *draftReq `json:"endpoint"`
 	EndpointID string    `json:"endpointId"`
@@ -192,14 +186,7 @@ func (s *Server) browseEndpoint(w http.ResponseWriter, r *http.Request) {
 			e.Name = "draft"
 		}
 		if e.Kind == endpoint.KindLocal {
-			sub, shown = req.Path, req.Path
-			if sub == "" {
-				sub = string(filepath.Separator)
-			}
-			if !filepath.IsAbs(sub) {
-				writeErr(w, badf("本机路径必须是绝对路径"))
-				return
-			}
+			sub, shown = req.Path, req.Path // 空路径 = 本机根（Docker 下为挂载白名单）
 		} else {
 			// S3 根是桶列表，没有 Path 过不了 Validate，只校验其它类型
 			if err := e.Validate(); err != nil && e.Kind != endpoint.KindS3 {
@@ -212,15 +199,19 @@ func (s *Server) browseEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var (
-		names     []string
-		truncated bool
-	)
 	if e.Kind == endpoint.KindLocal {
-		names, truncated, err = listLocalDirs(ctx, sub, browseLimit)
-	} else {
-		names, truncated, err = endpoint.ListDirs(ctx, e, sub, browseLimit)
+		l, err := listLocalDirs(sub, inDocker(), readMountinfo(), browseLimit)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if req.EndpointID != "" {
+			l.Path = shown // 已保存端点按相对 e.Path 的子路径展示
+		}
+		writeJSON(w, 200, l)
+		return
 	}
+	names, truncated, err := endpoint.ListDirs(ctx, e, sub, browseLimit)
 	l := newListing(shown, names, truncated)
 	switch {
 	case errors.Is(err, endpoint.ErrDirNotFound):
