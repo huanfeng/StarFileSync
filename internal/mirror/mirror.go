@@ -58,7 +58,10 @@ type Options struct {
 	DeleteRatio    float64  // 且 > DeleteRatio × 目标现有文件数
 	TrashDays      int      // >0 时启用回收站并按天数清理；0 关闭
 	SkipGuard      bool     // 跳过删除防护（用户确认后的单次运行）
-	Now            func() time.Time
+	// ApprovedDeletes 是用户确认时被拦下的计划删除数 D。SkipGuard 且 >0 时，
+	// 实际删除上限为 D + max(10, D/10)，超出则运行失败；为 0 时不设上限（仅供直接调用）。
+	ApprovedDeletes int64
+	Now             func() time.Time
 	// NewDstFs 在目标端点上打开 "<目标根>/<sub>" 的 Fs（与 dst 同一 rclone 配置名）。
 	// TrashDays>0 时必填：rclone 的 BackupDir 需要一个与 dst 同配置的 Fs，
 	// 而我们的端点是内存配置，无法由 fs.NewFs 从字符串构造。
@@ -139,6 +142,9 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 
 	var res Result
 	maxDelete := int64(-1)
+	if opt.SkipGuard && opt.ApprovedDeletes > 0 {
+		maxDelete = opt.ApprovedDeletes + max(10, opt.ApprovedDeletes/10)
+	}
 	if !opt.SkipGuard {
 		d, n, err := plan(fctx, src, dst)
 		if err != nil {
@@ -205,6 +211,9 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	}
 	res.Transferred, res.Deleted, res.Checks, res.Bytes = total.TransferredFiles, total.Deletes, total.CheckedFiles, total.TransferredBytes
 	if err != nil {
+		if opt.SkipGuard && opt.ApprovedDeletes > 0 && fserrors.IsFatalError(err) && total.Deletes >= maxDelete {
+			err = fmt.Errorf("实际删除超过已确认的数量（已确认 %d 个，上限 %d 个），已中止: %w", opt.ApprovedDeletes, maxDelete, err)
+		}
 		r := errResult(ctx, fmt.Errorf("镜像失败: %w", err))
 		r.Transferred, r.Deleted, r.Checks, r.Bytes = res.Transferred, res.Deleted, res.Checks, res.Bytes
 		r.PlannedDeletes, r.DestFiles = res.PlannedDeletes, res.DestFiles

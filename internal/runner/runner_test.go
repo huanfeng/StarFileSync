@@ -574,7 +574,7 @@ func TestRunner_MirrorTargetsIndependent(t *testing.T) {
 		return backup.Result{Status: backup.StatusSuccess}
 	})
 	r.retain = func(context.Context, store.Task, string) (int, error) { retained.Add(1); return 0, nil }
-	r.mirrorExec = func(_ context.Context, _ store.Task, mt store.MirrorTarget, _ bool, p func(mirror.Progress)) mirror.Result {
+	r.mirrorExec = func(_ context.Context, _ store.Task, mt store.MirrorTarget, _ bool, _ int64, p func(mirror.Progress)) mirror.Result {
 		mu.Lock()
 		order = append(order, mt.EndpointID+"/"+mt.SubPath)
 		mu.Unlock()
@@ -645,7 +645,7 @@ func TestRunner_MirrorTargetLock(t *testing.T) {
 	started := make(chan string, 3)
 	release := make(chan struct{})
 	r, rctx := newTestRunner(t, st, time.Now, success)
-	r.mirrorExec = func(_ context.Context, tk store.Task, _ store.MirrorTarget, _ bool, _ func(mirror.Progress)) mirror.Result {
+	r.mirrorExec = func(_ context.Context, tk store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
 		started <- tk.ID
 		<-release
 		return mirror.Result{Status: mirror.StatusSuccess}
@@ -696,7 +696,9 @@ func TestRunner_ConfirmBypassesOnce(t *testing.T) {
 	if runs := runsOf(t, st, "t1"); runs[0].Status != backup.StatusBlocked {
 		t.Fatalf("run 1 status = %q, want blocked", runs[0].Status)
 	}
-	r.Confirm("t1")
+	if err := r.Confirm("t1"); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "run 2", func() bool { return finishedRuns(t, st, "t1") == 2 })
 	r.Trigger("t1")
 	waitFor(t, "run 3", func() bool { return finishedRuns(t, st, "t1") == 3 })
@@ -708,29 +710,111 @@ func TestRunner_ConfirmBypassesOnce(t *testing.T) {
 	}
 }
 
-func TestRunner_ConfirmAppliesToMirrorTargets(t *testing.T) {
+// 两个镜像目标只有 A 被拦：确认后只有 A 跳过防护且删除额度受限，B 照常走防护。
+func TestRunner_ConfirmBindsToBlockedTargets(t *testing.T) {
 	st := openStore(t)
 	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true, MirrorTargets: []store.MirrorTarget{
-		{EndpointID: "e1"}, {EndpointID: "e2"},
+		{EndpointID: "eA"}, {EndpointID: "eB"},
 	}})
+	type call struct {
+		ep       string
+		skip     bool
+		approved int64
+	}
 	var mu sync.Mutex
-	var skips []bool
+	var calls []call
 	r, rctx := newTestRunner(t, st, time.Now, success)
-	r.mirrorExec = func(_ context.Context, _ store.Task, _ store.MirrorTarget, skip bool, _ func(mirror.Progress)) mirror.Result {
+	r.mirrorExec = func(_ context.Context, _ store.Task, mt store.MirrorTarget, skip bool, approved int64, _ func(mirror.Progress)) mirror.Result {
 		mu.Lock()
-		skips = append(skips, skip)
+		calls = append(calls, call{mt.EndpointID, skip, approved})
 		mu.Unlock()
+		if !skip && mt.EndpointID == "eA" {
+			return mirror.Result{Status: mirror.StatusBlocked, Message: "删除过多", PlannedDeletes: 120}
+		}
 		return mirror.Result{Status: mirror.StatusSuccess}
 	}
 	r.Start(rctx)
-	r.Confirm("m1")
-	waitFor(t, "confirmed run", func() bool { return finishedRuns(t, st, "m1") == 2 })
 	r.Trigger("m1")
-	waitFor(t, "next run", func() bool { return finishedRuns(t, st, "m1") == 4 })
+	waitFor(t, "run 1", func() bool { return finishedRuns(t, st, "m1") == 2 })
+	if err := r.Confirm("m1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "run 2", func() bool { return finishedRuns(t, st, "m1") == 4 })
 	mu.Lock()
 	defer mu.Unlock()
-	if len(skips) != 4 || !skips[0] || !skips[1] || skips[2] || skips[3] {
-		t.Errorf("SkipGuard per target = %v, want [true true false false]", skips)
+	want := []call{{"eA", false, 0}, {"eB", false, 0}, {"eA", true, 120}, {"eB", false, 0}}
+	if len(calls) != 4 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for i, c := range want {
+		if calls[i] != c {
+			t.Errorf("call %d = %+v, want %+v", i, calls[i], c)
+		}
+	}
+}
+
+// 重启后只知道任务 blocked、不知道具体目标和 D：镜像目标不跳过防护，重新被拦后才可确认。
+func TestRunner_ConfirmAfterRestartDoesNotUnguardMirror(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true, MirrorTargets: []store.MirrorTarget{{EndpointID: "eA"}}})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(_ context.Context, _ store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		return mirror.Result{Status: mirror.StatusBlocked, Message: "删除过多", PlannedDeletes: 80}
+	}
+	r.Start(rctx)
+	r.Trigger("m1")
+	waitFor(t, "run 1", func() bool { return finishedRuns(t, st, "m1") == 1 })
+
+	var skips []bool
+	var mu sync.Mutex
+	r2, rctx2 := newTestRunner(t, st, time.Now, success)
+	r2.mirrorExec = func(_ context.Context, _ store.Task, _ store.MirrorTarget, skip bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		mu.Lock()
+		skips = append(skips, skip)
+		mu.Unlock()
+		return mirror.Result{Status: mirror.StatusBlocked, Message: "删除过多", PlannedDeletes: 80}
+	}
+	r2.Start(rctx2)
+	if err := r2.Confirm("m1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "run 2", func() bool { return finishedRuns(t, st, "m1") == 2 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(skips) != 1 || skips[0] {
+		t.Fatalf("skips = %v, want [false]", skips)
+	}
+}
+
+func TestRunner_ConfirmWithoutBlockedFails(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.Start(rctx)
+	if err := r.Confirm("t1"); !errors.Is(err, ErrNothingToConfirm) {
+		t.Fatalf("Confirm = %v, want ErrNothingToConfirm", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := finishedRuns(t, st, "t1"); n != 0 {
+		t.Fatalf("runs = %d, 不应触发运行", n)
+	}
+}
+
+func TestRunner_ClearBlockedDropsConfirm(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		return backup.Result{Status: backup.StatusBlocked, Message: "x"}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "t1"); return s.Blocked })
+	r.ClearBlocked("t1")
+	if s, _ := statusOf(r, "t1"); s.Blocked || s.BlockedMessage != "" {
+		t.Fatalf("status = %+v", s)
+	}
+	if err := r.Confirm("t1"); !errors.Is(err, ErrNothingToConfirm) {
+		t.Fatalf("Confirm = %v", err)
 	}
 }
 
@@ -873,7 +957,9 @@ func TestRunner_BlockedStatus(t *testing.T) {
 		t.Errorf("status after restart = %+v, want Blocked", s)
 	}
 
-	r.Confirm("t1")
+	if err := r.Confirm("t1"); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "confirmed run", func() bool { return finishedRuns(t, st, "t1") == 2 })
 	waitFor(t, "unblocked", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && !s.Blocked })
 	if s, _ := statusOf(r, "t1"); s.BlockedMessage != "" || s.LastStatus != backup.StatusSuccess {

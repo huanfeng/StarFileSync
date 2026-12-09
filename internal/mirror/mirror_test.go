@@ -622,3 +622,30 @@ func TestMirror_NoRetryOnNoRetryError(t *testing.T) {
 		t.Fatalf("status=%q calls=%d", res.Status, *calls)
 	}
 }
+
+// 确认后的运行有删除上限：D + max(10, D/10)；超出则失败并说明。
+func TestMirror_ApprovedDeletesCapsSkipGuardRun(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "keep.txt", "k")
+	writeN(t, f.dstDir, 100)
+	f.options.SkipGuard = true
+	f.options.ApprovedDeletes = 5 // 上限 5+10=15，实际要删 100 个
+	res := f.run()
+	if res.Status != StatusFailed || !strings.Contains(res.Message, "实际删除超过已确认") {
+		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
+	}
+	if n := countFiles(t, f.dstDir); n < 100-15 {
+		t.Fatalf("dst files=%d, 删除超过上限 15", n)
+	}
+}
+
+func TestMirror_ApprovedDeletesAllowsApprovedPlan(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, f.srcDir, "keep.txt", "k")
+	writeN(t, f.dstDir, 100)
+	f.options.SkipGuard = true
+	f.options.ApprovedDeletes = 100
+	if res := f.run(); res.Status != StatusSuccess {
+		t.Fatalf("status=%q msg=%s", res.Status, res.Message)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -845,6 +846,39 @@ func TestAPI_ConfirmTriggers(t *testing.T) {
 	var tk testTask
 	e.call("POST", "/api/tasks", mirrorTask("m", src, mt(ep, "out")), 201, &tk)
 	e.call("POST", "/api/tasks/nope/confirm", nil, 404, nil)
+	// 没有被拦的运行时确认 → 409
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/confirm", nil, 409, &errBody)
+	if errBody.Error != "任务当前没有待确认的操作" {
+		t.Fatalf("409 body = %q", errBody.Error)
+	}
+	// 目标里有 60 个多余文件：计划删除 60 > 50 且 > 10%，运行被拦下
+	for i := 0; i < 60; i++ {
+		os.MkdirAll(filepath.Join(root, "out"), 0o755)
+		os.WriteFile(filepath.Join(root, "out", fmt.Sprintf("stale%02d.txt", i)), []byte("x"), 0o644)
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/run", nil, 202, nil)
+	waitBlocked := time.Now().Add(60 * time.Second)
+	for {
+		var ss []struct {
+			TaskID  string `json:"taskId"`
+			Blocked bool   `json:"blocked"`
+		}
+		e.call("GET", "/api/status", nil, 200, &ss)
+		blocked := false
+		for _, s := range ss {
+			blocked = blocked || (s.TaskID == tk.ID && s.Blocked)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(waitBlocked) {
+			t.Fatal("task was not blocked")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	e.call("POST", "/api/tasks/"+tk.ID+"/confirm", nil, 202, nil)
 	deadline := time.Now().Add(60 * time.Second)
 	for {
@@ -866,11 +900,10 @@ func TestAPI_ConfirmTriggers(t *testing.T) {
 			if s.Blocked == nil || s.BlockedMessage == nil || s.WatchDegraded == nil {
 				t.Fatalf("status fields missing: %s", b)
 			}
-			if s.TaskID == tk.ID && !s.Running && s.LastStatus != "" {
-				if s.LastStatus != "success" {
-					t.Fatalf("status = %s", b)
-				}
+			if s.TaskID == tk.ID && !s.Running && s.LastStatus == "success" {
 				done = true
+			} else if s.TaskID == tk.ID && s.LastStatus == "failed" {
+				t.Fatalf("status = %s", b)
 			}
 		}
 		if done {
@@ -890,9 +923,74 @@ func TestAPI_ConfirmTriggers(t *testing.T) {
 		Status     string `json:"status"`
 	}
 	e.call("GET", "/api/runs?task="+tk.ID, nil, 200, &runs)
-	if len(runs) != 1 || runs[0].TargetKind != "endpoint" || runs[0].RepoID != ep || runs[0].Status != "success" {
+	if len(runs) != 2 || runs[0].TargetKind != "endpoint" || runs[0].RepoID != ep ||
+		runs[0].Status != "success" || runs[1].Status != "blocked" {
 		t.Fatalf("runs = %+v", runs)
 	}
+}
+
+// 任务被修改后，旧的拦截状态清除，确认返回 409。
+func TestAPI_UpdateClearsBlocked(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "f.txt"), []byte("x"), 0o644)
+	os.MkdirAll(filepath.Join(root, "out"), 0o755)
+	for i := 0; i < 60; i++ {
+		os.WriteFile(filepath.Join(root, "out", fmt.Sprintf("stale%02d.txt", i)), []byte("x"), 0o644)
+	}
+	var tk testTask
+	e.call("POST", "/api/tasks", mirrorTask("m", src, mt(ep, "out")), 201, &tk)
+	e.call("POST", "/api/tasks/"+tk.ID+"/run", nil, 202, nil)
+	blocked := func() bool {
+		var ss []struct {
+			TaskID  string `json:"taskId"`
+			Blocked bool   `json:"blocked"`
+		}
+		e.call("GET", "/api/status", nil, 200, &ss)
+		for _, s := range ss {
+			if s.TaskID == tk.ID {
+				return s.Blocked
+			}
+		}
+		return false
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for !blocked() {
+		if time.Now().After(deadline) {
+			t.Fatal("task was not blocked")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	e.call("PUT", "/api/tasks/"+tk.ID, mirrorTask("m-renamed", src, mt(ep, "out")), 200, nil)
+	if blocked() {
+		t.Fatal("blocked should be cleared after update")
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/confirm", nil, 409, nil)
+}
+
+// I2：镜像目标不能等于或包含其它任务的源（双向检查）；目标在其它任务源之内仍允许。
+func TestAPI_MirrorTargetCannotCoverOtherSources(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, root := e.localEndpoint()
+	backupSrc := filepath.Join(root, "data", "docs")
+	os.MkdirAll(backupSrc, 0o755)
+
+	// 方向 1：先有源任务（镜像任务 A，源 root/data/docs），新建镜像任务的目标 == 或包含它 → 400
+	e.call("POST", "/api/tasks", mirrorTask("a", backupSrc, mt(ep, "elsewhere")), 201, nil)
+	e.call("POST", "/api/tasks", mirrorTask("b", t.TempDir(), mt(ep, "data/docs")), 400, nil)
+	e.call("POST", "/api/tasks", mirrorTask("b", t.TempDir(), mt(ep, "data")), 400, nil)
+	// 目标在其它任务的源之内（串联用法）允许
+	e.call("POST", "/api/tasks", mirrorTask("c", t.TempDir(), mt(ep, "data/docs/mirror")), 201, nil)
+
+	// 方向 2：先有镜像任务 D（目标 root/mirrors/x），新建任务的源在该目标之内或相同 → 400
+	e.call("POST", "/api/tasks", mirrorTask("d", t.TempDir(), mt(ep, "mirrors/x")), 201, nil)
+	e.call("POST", "/api/tasks", mirrorTask("e", filepath.Join(root, "mirrors", "x"), mt(ep, "other")), 400, nil)
+	e.call("POST", "/api/tasks", mirrorTask("e", filepath.Join(root, "mirrors", "x", "sub"), mt(ep, "other")), 400, nil)
+	// 源包含某目标（目标在源里面）是已有的重叠规则之外的串联：本任务源 root/mirrors，目标 elsewhere2
+	e.call("POST", "/api/tasks", mirrorTask("f", filepath.Join(root, "mirrors"), mt(ep, "elsewhere2")), 201, nil)
 }
 
 func TestAPI_NotifyChannelSecretMasked(t *testing.T) {

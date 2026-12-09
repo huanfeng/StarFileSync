@@ -30,6 +30,53 @@ func (a location) overlaps(b location) bool {
 	return within(a.path, b.path) || within(b.path, a.path)
 }
 
+// contains 报告 a 是否等于或包含 b（同一位置，或 b 在 a 之下）。
+func (a location) contains(b location) bool {
+	if a.key != b.key {
+		return false
+	}
+	return a.path == b.path || a.path == "/" || strings.HasPrefix(b.path, a.path+"/")
+}
+
+// sourceLocation 返回任务源的位置；源端点已失效时 ok=false。
+func (s *Server) sourceLocation(ctx context.Context, t store.Task) (location, bool) {
+	if t.SourceEndpointID == "" {
+		return location{"local", filepath.ToSlash(filepath.Clean(t.SourcePath))}, true
+	}
+	loc, err := s.locate(ctx, t.SourceEndpointID, t.SourcePath)
+	return loc, err == nil
+}
+
+// checkMirrorVsSources 保证镜像目标不会覆盖其它任务的源（镜像会清空目标里多余的文件）：
+//   - 本任务是镜像任务：它的每个目标不能等于或包含任何其它任务（备份或镜像）的源；
+//   - 其它镜像任务的目标不能等于或包含本任务的源。
+//
+// 目标在其它任务的源「里面」（串联用法）仍然允许。
+func (s *Server) checkMirrorVsSources(ctx context.Context, t store.Task, srcLoc location, others []store.Task) error {
+	for _, o := range others {
+		if o.ID == t.ID {
+			continue
+		}
+		if t.Mode == store.ModeMirror {
+			if osrc, ok := s.sourceLocation(ctx, o); ok {
+				for _, mt := range t.MirrorTargets {
+					if tl, err := s.locate(ctx, mt.EndpointID, mt.SubPath); err == nil && tl.contains(osrc) {
+						return badf("mirror target %s would overwrite the source of task %q", tl.path, o.Name)
+					}
+				}
+			}
+		}
+		if o.Mode == store.ModeMirror {
+			for _, omt := range o.MirrorTargets {
+				if ol, err := s.locate(ctx, omt.EndpointID, omt.SubPath); err == nil && ol.contains(srcLoc) {
+					return badf("the source is inside the mirror target of task %q and would be overwritten by it", o.Name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func locationOf(ep endpoint.Endpoint, sub string) location {
 	sub = cleanSub(sub)
 	if ep.Kind == endpoint.KindLocal {

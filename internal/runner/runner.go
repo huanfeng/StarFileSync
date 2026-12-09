@@ -59,8 +59,12 @@ const (
 // execFunc 执行一次单目标备份，签名同 backup.RunWith（去掉 Manager）。
 type execFunc func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, onProgress func(backup.Progress)) backup.Result
 
-// mirrorExecFunc 执行一次单目标镜像。skipGuard 为 true 时跳过删除防护。
-type mirrorExecFunc func(ctx context.Context, t store.Task, target store.MirrorTarget, skipGuard bool, onProgress func(mirror.Progress)) mirror.Result
+// mirrorExecFunc 执行一次单目标镜像。skipGuard 为 true 时跳过删除防护，
+// 此时 approvedDeletes 是用户确认的计划删除数（实际删除上限在其基础上留少量余量）。
+type mirrorExecFunc func(ctx context.Context, t store.Task, target store.MirrorTarget, skipGuard bool, approvedDeletes int64, onProgress func(mirror.Progress)) mirror.Result
+
+// ErrNothingToConfirm 表示任务当前没有被拦下的运行，无需确认。
+var ErrNothingToConfirm = errors.New("runner: nothing to confirm")
 
 // Event 是一个目标运行结束的事件。
 type Event struct {
@@ -144,10 +148,20 @@ type taskState struct {
 	lastStatus     string
 	lastFinished   *time.Time
 
-	skipGuard     bool // Confirm 设置的一次性标记，下一次 runTask 开始时消费
-	blocked       bool
-	blockedMsg    string
-	watchDegraded bool
+	// confirm 是 Confirm 为被拦目标登记的一次性批准（lockKey -> 批准的计划删除数；
+	// 备份目标为 0），下一次 runTask 开始时整体消费。只对当时被拦的目标生效。
+	confirm map[string]int64
+	// confirmUnknown 为 true 表示 Confirm 时不知道具体是哪些目标被拦（进程重启后 blocked 状态
+	// 来自历史记录）：备份目标仍可跳过防护（不涉及删除），镜像目标不跳过，
+	// 会重新被拦并记录计划删除数，需要再确认一次——「确认」绝不能给镜像无上限的删除额度。
+	confirmUnknown bool
+	// blockedTargets 记录当前被拦的目标：lockKey -> 镜像的计划删除数 D（备份为 0）。
+	// 只保存在内存，重启后丢失，此时见 confirmUnknown。
+	blockedTargets map[string]int64
+	blockedUnknown bool // blocked 状态来自历史记录，不知道具体目标
+	blocked        bool
+	blockedMsg     string
+	watchDegraded  bool
 	// prev 是各目标（键同目标锁）的上一次运行状态。
 	prev map[string]string
 }
@@ -163,8 +177,8 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		exec: func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, p func(backup.Progress)) backup.Result {
 			return backup.RunWith(ctx, m, t, repoID, opt, p)
 		},
-		mirrorExec: func(ctx context.Context, t store.Task, mt store.MirrorTarget, skip bool, p func(mirror.Progress)) mirror.Result {
-			return runMirror(ctx, m, now, t, mt, skip, p)
+		mirrorExec: func(ctx context.Context, t store.Task, mt store.MirrorTarget, skip bool, approved int64, p func(mirror.Progress)) mirror.Result {
+			return runMirror(ctx, m, now, t, mt, skip, approved, p)
 		},
 		retain: func(ctx context.Context, t store.Task, repoID string) (int, error) {
 			return backup.ApplyTaskRetention(ctx, m, t, repoID)
@@ -204,7 +218,7 @@ func (r *Runner) Start(ctx context.Context) {
 // runMirror 是 mirrorExec 的默认实现：解析源与目标端点后执行镜像。
 // 本机源用一个临时的本地端点表示（ID 为 "local-src-<任务ID>"）。
 func runMirror(ctx context.Context, m *repomgr.Manager, now func() time.Time, t store.Task, mt store.MirrorTarget,
-	skip bool, p func(mirror.Progress)) mirror.Result {
+	skip bool, approved int64, p func(mirror.Progress)) mirror.Result {
 	fail := func(err error) mirror.Result {
 		if ctx.Err() != nil {
 			return mirror.Result{Status: mirror.StatusCanceled, Message: "已取消", Err: err}
@@ -226,12 +240,13 @@ func runMirror(ctx context.Context, m *repomgr.Manager, now func() time.Time, t 
 	}
 	o := t.Mirror.WithDefaults()
 	return mirror.RunEndpoints(ctx, src, srcSub, dst, mt.SubPath, mirror.Options{
-		Excludes:       t.Excludes,
-		DeleteMinFiles: o.DeleteMinFiles,
-		DeleteRatio:    o.DeleteRatio,
-		TrashDays:      o.TrashDays,
-		SkipGuard:      skip,
-		Now:            now,
+		Excludes:        t.Excludes,
+		DeleteMinFiles:  o.DeleteMinFiles,
+		DeleteRatio:     o.DeleteRatio,
+		TrashDays:       o.TrashDays,
+		SkipGuard:       skip,
+		ApprovedDeletes: approved,
+		Now:             now,
 	}, p)
 }
 
@@ -289,13 +304,35 @@ func deliver(fn func(Event), ev Event) {
 	fn(ev)
 }
 
-// Confirm 设置一次性的"跳过防护"标记并触发运行。标记在下一次运行开始时被消费，
-// 只对那一次运行的所有目标有效。
-func (r *Runner) Confirm(taskID string) {
+// Confirm 确认被防护拦下的运行并触发一次运行。批准绑定到当时被拦的目标：
+// 只有这些目标在下一次运行中跳过防护（镜像目标的删除上限为被拦时的计划删除数加余量），
+// 其它目标照常走防护。任务当前没有被拦的运行时返回 ErrNothingToConfirm。
+func (r *Runner) Confirm(taskID string) error {
 	r.mu.Lock()
-	r.stateLocked(taskID).skipGuard = true
+	ts := r.stateLocked(taskID)
+	if !ts.blocked {
+		r.mu.Unlock()
+		return ErrNothingToConfirm
+	}
+	ts.confirm = map[string]int64{}
+	for k, d := range ts.blockedTargets {
+		ts.confirm[k] = d
+	}
+	ts.confirmUnknown = ts.blockedUnknown
 	r.mu.Unlock()
 	r.Trigger(taskID)
+	return nil
+}
+
+// ClearBlocked 清除任务的被拦状态、拦截原因和待消费的确认。任务被修改或删除时调用：
+// 旧的拦截（和旧的计划删除数）对新配置不再有意义。
+func (r *Runner) ClearBlocked(taskID string) {
+	r.mu.Lock()
+	if ts := r.tasks[taskID]; ts != nil {
+		ts.blocked, ts.blockedMsg, ts.blockedUnknown = false, "", false
+		ts.blockedTargets, ts.confirm, ts.confirmUnknown = nil, nil, false
+	}
+	r.mu.Unlock()
 }
 
 // SetWatchDegraded 设置任务的监听退化标记（由文件监听模块调用）。
@@ -536,7 +573,7 @@ func (r *Runner) loadLastRunLocked(ctx context.Context, id string, ts *taskState
 	ts.lastStatus = runs[0].Status
 	ts.lastFinished = runs[0].FinishedAt
 	if runs[0].Status == backup.StatusBlocked {
-		ts.blocked, ts.blockedMsg = true, runs[0].Message
+		ts.blocked, ts.blockedMsg, ts.blockedUnknown = true, runs[0].Message, true
 	}
 }
 
@@ -653,11 +690,11 @@ func targetsOf(t store.Task) []target {
 }
 
 // runTask 按顺序对任务的每个目标执行一次备份或镜像。任务配置在每次运行时从 store 重新读取。
-// Confirm 设置的跳过防护标记在这里消费，作用于本次运行的所有目标。
+// Confirm 登记的批准在这里整体消费，只作用于登记时被拦的目标。
 func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	r.mu.Lock()
-	skipGuard := ts.skipGuard
-	ts.skipGuard = false
+	approvals, approveUnknown := ts.confirm, ts.confirmUnknown
+	ts.confirm, ts.confirmUnknown = nil, false
 	r.mu.Unlock()
 
 	t, err := r.st.GetTask(ctx, id)
@@ -681,7 +718,11 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 		if ctx.Err() != nil {
 			break // 正在关闭：剩余目标不再开始
 		}
-		run := r.runTarget(ctx, t, tg, skipGuard, ts)
+		approved, skip := approvals[tg.lockKey]
+		if !skip && approveUnknown && tg.kind != TargetEndpoint {
+			skip = true // 备份的骤降防护不涉及删除，重启后无法区分目标时放行
+		}
+		run := r.runTarget(ctx, t, tg, skip, approved, ts)
 		statuses = append(statuses, run.Status)
 		if run.Status == backup.StatusBlocked {
 			blockedMsgs = append(blockedMsgs, run.Message)
@@ -694,12 +735,13 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	if len(statuses) > 0 {
 		ts.lastStatus, ts.lastFinished = aggregate(statuses), &fin
 		ts.blocked, ts.blockedMsg = len(blockedMsgs) > 0, strings.Join(blockedMsgs, "; ")
+		ts.blockedUnknown = false // 本次运行已重新得到被拦目标的精确记录
 	}
 	r.mu.Unlock()
 }
 
 // runTarget 在持有目标锁的情况下对单个目标执行一次运行，记录一条 Run 并发布事件，返回该 Run。
-func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGuard bool, ts *taskState) store.Run {
+func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGuard bool, approved int64, ts *taskState) store.Run {
 	lock := r.repoLock(tg.lockKey)
 	lock.Lock()
 	defer lock.Unlock()
@@ -716,7 +758,7 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 	run.ID = runID
 
 	if tg.kind == TargetEndpoint {
-		r.execMirror(ctx, t, tg, skipGuard, ts, &run)
+		r.execMirror(ctx, t, tg, skipGuard, approved, ts, &run)
 	} else {
 		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
 	}
@@ -729,6 +771,16 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 
 	r.mu.Lock()
 	ts.prev[tg.lockKey] = run.Status
+	if run.Status == backup.StatusBlocked {
+		if ts.blockedTargets == nil {
+			ts.blockedTargets = map[string]int64{}
+		}
+		if _, ok := ts.blockedTargets[tg.lockKey]; !ok {
+			ts.blockedTargets[tg.lockKey] = 0 // 备份目标；镜像目标的 D 已由 execMirror 写入
+		}
+	} else {
+		delete(ts.blockedTargets, tg.lockKey)
+	}
 	r.mu.Unlock()
 	r.publish(Event{Task: t, TargetKind: tg.kind, TargetID: tg.id, TargetName: r.targetName(recCtx, tg),
 		Run: run, PrevStatus: prev})
@@ -760,14 +812,22 @@ func (r *Runner) execBackup(ctx context.Context, t store.Task, tg target, skipGu
 }
 
 // execMirror 执行镜像，把结果填入 run（Files 为传输的文件数）。
-func (r *Runner) execMirror(ctx context.Context, t store.Task, tg target, skipGuard bool, ts *taskState, run *store.Run) {
-	res := r.mirrorExec(ctx, t, tg.mirror, skipGuard, func(p mirror.Progress) {
+func (r *Runner) execMirror(ctx context.Context, t store.Task, tg target, skipGuard bool, approved int64, ts *taskState, run *store.Run) {
+	res := r.mirrorExec(ctx, t, tg.mirror, skipGuard, approved, func(p mirror.Progress) {
 		r.mu.Lock()
 		ts.mirrorProgress = &p
 		r.mu.Unlock()
 	})
 	if res.Status == "" {
 		res.Status = mirror.StatusFailed
+	}
+	if res.Status == mirror.StatusBlocked {
+		r.mu.Lock()
+		if ts.blockedTargets == nil {
+			ts.blockedTargets = map[string]int64{}
+		}
+		ts.blockedTargets[tg.lockKey] = res.PlannedDeletes
+		r.mu.Unlock()
 	}
 	run.Status, run.Files, run.Bytes = res.Status, res.Transferred, res.Bytes
 	if res.Err != nil {

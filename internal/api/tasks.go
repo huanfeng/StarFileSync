@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/huanfeng/wind-filesync/internal/backup"
+	"github.com/huanfeng/wind-filesync/internal/runner"
 	"github.com/huanfeng/wind-filesync/internal/schedule"
 	"github.com/huanfeng/wind-filesync/internal/store"
 )
@@ -139,9 +140,14 @@ func (s *Server) buildTask(ctx context.Context, q taskReq, id string) (store.Tas
 		return t, err
 	}
 	if t.Mode == store.ModeMirror {
-		return t, s.buildMirror(ctx, q, &t, srcLoc, others)
+		err = s.buildMirror(ctx, q, &t, srcLoc, others)
+	} else {
+		err = s.buildBackup(ctx, q, &t, others)
 	}
-	return t, s.buildBackup(ctx, q, &t, others)
+	if err != nil {
+		return t, err
+	}
+	return t, s.checkMirrorVsSources(ctx, t, srcLoc, others)
 }
 
 func (s *Server) buildBackup(ctx context.Context, q taskReq, t *store.Task, others []store.Task) error {
@@ -325,6 +331,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.d.Runner.ClearBlocked(id) // 配置变了，旧的拦截与待确认不再适用
 	s.d.Runner.Reload()
 	writeJSON(w, 200, toTaskDTO(t))
 }
@@ -334,6 +341,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.d.Runner.ClearBlocked(r.PathValue("id"))
 	s.d.Runner.Reload()
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -348,13 +356,17 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
-// confirmTask 确认被防护拦下的运行：触发一次跳过防护的运行（只对这一次有效）。
+// confirmTask 确认被防护拦下的运行：只对当时被拦的目标触发一次跳过防护的运行（只对这一次有效；
+// 镜像目标的删除数有上限）。任务当前没有被拦的运行时返回 409。
 func (s *Server) confirmTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, err := s.d.Store.GetTask(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.d.Runner.Confirm(id)
+	if err := s.d.Runner.Confirm(id); errors.Is(err, runner.ErrNothingToConfirm) {
+		writeErr(w, &conflict{"任务当前没有待确认的操作"})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
