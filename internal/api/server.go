@@ -64,6 +64,8 @@ func (s *Server) routes() {
 	priv("PUT /api/endpoints/{id}", s.updateEndpoint)
 	priv("DELETE /api/endpoints/{id}", s.deleteEndpoint)
 	priv("POST /api/endpoints/{id}/probe", s.probeEndpoint)
+	priv("POST /api/endpoints/test", s.testEndpoint)
+	priv("POST /api/endpoints/browse", s.browseEndpoint)
 
 	priv("GET /api/repos", s.listRepos)
 	priv("POST /api/repos", s.createRepo)

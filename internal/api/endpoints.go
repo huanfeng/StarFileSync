@@ -109,6 +109,11 @@ func (s *Server) updateEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// 改了连接位置却沿用旧秘密：拒绝，避免把旧凭据发往新地址
+	if err := reuseSecrets(old, &endpoint.Endpoint{Kind: e.Kind, Path: e.Path, Params: e.Params, Secrets: e.Secrets}); err != nil {
+		writeErr(w, err)
+		return
+	}
 	// 被引用的端点不能改变指向的位置：已保存任务/仓库的重叠校验是基于原位置做的，
 	// 改了位置可能让镜像目标与源或仓库重叠（镜像会删掉仓库文件）。凭据等仍可修改。
 	if locationChanged(old, e) {
@@ -153,14 +158,5 @@ func (s *Server) probeEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	note, err := endpoint.Probe(r.Context(), e)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	resp := map[string]any{"ok": true, "error": ""}
-	if note != "" {
-		resp["note"] = note // 如「目录尚不存在，首次使用时会自动创建」
-	}
-	writeJSON(w, 200, resp)
+	writeProbe(w, r.Context(), e) // note 如「目录尚不存在，首次使用时会自动创建」
 }
