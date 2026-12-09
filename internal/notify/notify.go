@@ -145,6 +145,12 @@ func (n *Notifier) Handle(ev runner.Event) {
 
 func (n *Notifier) dispatch(ch store.NotifyChannel, ev runner.Event, recovery bool) {
 	now := n.now()
+	if recovery {
+		// 恢复通知发出后这一轮故障已结束：清除节流状态，新一轮故障的第一次失败不能被旧窗口吞掉。
+		n.mu.Lock()
+		delete(n.throttle, ch.ID+"\x00"+ev.Task.ID)
+		n.mu.Unlock()
+	}
 	switch {
 	case ch.Mode == "digest":
 		n.mu.Lock()

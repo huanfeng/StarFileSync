@@ -253,3 +253,16 @@ func TestNotify_DigestBufferCap(t *testing.T) {
 		t.Fatalf("title=%q", title)
 	}
 }
+
+// 失败 → 恢复通知 → 节流窗口内再次失败：新一轮故障的第一次失败必须发出。
+func TestNotify_ThrottleResetsAfterRecovery(t *testing.T) {
+	n, fs, clk := setup(t, store.NotifyChannel{ID: "c1", Name: "c1", Mode: "throttle", ThrottleMinutes: 60, NotifyRecovery: true})
+	n.Handle(ev("failed", ""))
+	waitN(t, fs, 1)
+	clk.add(5 * time.Minute)
+	n.Handle(ev("success", "failed"))
+	waitN(t, fs, 2)
+	clk.add(5 * time.Minute) // 距首次失败仅 10 分钟，仍在 60 分钟窗口内
+	n.Handle(ev("failed", "success"))
+	waitN(t, fs, 3)
+}
