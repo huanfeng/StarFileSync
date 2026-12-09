@@ -1,0 +1,283 @@
+# wind-filesync HTTP API
+
+本文以 `internal/api/*.go` 的实际实现为准，覆盖 M1、M2 与前端重做新增的全部接口。
+
+## 约定
+
+- 基础路径 `/api`，请求与响应均为 JSON（`Content-Type: application/json`），UTF-8。
+- 请求体上限 1 MiB；JSON 中出现未知字段按 400 处理；请求体后不得有多余内容。
+- **认证**：单管理员，登录后服务端下发 `wfs_session` Cookie（HttpOnly、SameSite=Strict，有效期 7 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
+- **错误格式**：`{"error": "原因"}`。状态码约定：
+  - `400` 参数错误 / 校验失败；
+  - `401` 未登录；
+  - `404` 资源不存在，未知的 `/api/*` 路径同样返回 404 JSON；
+  - `409` 冲突（重复、被引用、无待确认操作等）；
+  - `429` 登录失败过多；
+  - `500` 未识别的内部错误。
+- **「连通性失败不是 API 错误」**：`probe`、`test`、`browse`、`locate`、通知 `test` 遇到连接类失败时返回 `200`，在响应里用 `ok:false` / `error` 表达，前端据此显示错误但不阻断手动输入。
+- **秘密**：端点的 `secrets` 与通知渠道的 `secret` 在响应中恒为 `"******"`（无值为 `""`）。请求里值为 `"******"` 表示保留原值；改变了连接位置（类型、路径、host、share、url、endpoint、bucket 等）却仍传 `"******"` → 400「更改了连接位置，请重新填写密码」。
+- 时间字段为 RFC 3339。
+
+---
+
+## 认证（公开）
+
+### GET /api/setup/status
+→ `200 {"needsSetup": bool}`。尚未设置管理员密码时为 true。
+
+### POST /api/setup
+请求 `{"password": "…"}`（8–72 字节）。首次设置管理员密码并直接登录（下发 Cookie）。
+→ `200 {"ok":true}`；已设置过 → `409`；密码长度不符 → `400`。
+
+### POST /api/login
+请求 `{"password": "…"}`。→ `200 {"ok":true}` 并下发 Cookie；密码错误或尚未 setup → `401`；连续失败 5 次后锁定 30 秒 → `429`。
+
+### POST /api/logout
+→ `204`。
+
+---
+
+## 存储位置（端点）`endpoints`
+
+端点对象：
+
+```json
+{"id":"uuid","name":"NAS","kind":"local|s3|webdav|smb","path":"/data","params":{"host":"…"},"secrets":{"pass":"******"}}
+```
+
+- `kind=local`：`path` 必须是绝对路径。
+- `kind=s3`：`path` 以桶名开头（`bucket/prefix`）。
+- `kind=webdav`、`smb`：具体参数（url、host、share、user 等）放在 `params`，密码等放在 `secrets`，连接时校验。
+
+### GET /api/endpoints
+→ `200 [endpoint…]`。
+
+### POST /api/endpoints
+请求 `{name, kind, path, params, secrets}`。→ `201 endpoint`；校验失败 → `400`。
+
+### GET /api/endpoints/{id}
+→ `200 endpoint`；不存在 → `404`。
+
+### PUT /api/endpoints/{id}
+请求同创建。→ `200 endpoint`。
+- 位置字段变了而秘密仍为 `"******"` → `400`。
+- 端点已被仓库或任务引用时，不能改类型或位置（路径、地址、主机）→ `409`；只能改名称、凭据等其它参数。
+
+### DELETE /api/endpoints/{id}
+→ `204`；仍被仓库/任务使用 → `409`；不存在 → `404`。
+
+### POST /api/endpoints/{id}/probe
+探测已保存端点的连通性。总是 `200 {"ok": bool, "error": "", "note"?: "…"}`。`note` 例如「目录尚不存在，首次使用时会自动创建」。
+
+### POST /api/endpoints/test
+测试**未保存**的配置。请求 `{id?, name, kind, path, params, secrets}`；带 `id` 时 `"******"` 的秘密沿用该端点已存的值（位置变了则 400）。响应同 probe：`200 {"ok", "error", "note"?}`。配置不合法 → `400`。
+
+### POST /api/endpoints/browse
+列存储位置下的子目录（只含目录），用于路径选择器。请求二选一：
+
+```json
+{"endpointId":"…","path":"子路径"}
+{"endpoint":{"name":"","kind":"smb","path":"","params":{},"secrets":{}, "id":"可选"},"path":"子路径"}
+```
+
+- 同时提供或都不提供 → `400`。
+- 已保存端点：`path` 相对该端点的 `path`；本机端点同理（响应里的 `path` 仍是相对子路径）。
+- 草稿：以「无 path」打开（SMB 根=共享列表、S3 根=桶列表、WebDAV 根=url），`path` 相对后端根；草稿本机端点的 `path` 是绝对路径，为空时同 `GET /api/fs/local`。
+- 响应为目录列表（见下「目录列表」）。目录不存在 → `200` + `notFound:true`；连接类失败 → `200` + `error`；超时 10 秒；最多 1000 项（超出 `truncated:true`）。
+- 本机路径不是绝对路径 → `400`。
+
+---
+
+## 本机目录 `fs`
+
+### GET /api/fs/local?path=
+列服务器**本机**目录的子目录（只含目录，跟随符号链接，按名称排序，最多 1000 项）。
+
+- `path` 为空：
+  - 非 Docker：`/` 的子目录（Windows 目前取系统盘根；其它盘符直接输入路径浏览）。
+  - Docker（`WFS_IN_DOCKER=1`）：读取 `/proc/self/mountinfo`，只列挂载点的第一层目录（如 `/src`、`/backup`、`/data`），排除 `/`、`/proc`、`/sys`、`/dev`、`/etc/*`；此时响应 `path` 为 `/`，`entries` 的名字不带前导 `/`。进入这些目录后不再限制。
+- `path` 非空：必须是绝对路径，否则 `400`。
+- 目录不存在 → `200` + `notFound:true`；读取失败（权限等）→ `200` + `error`。
+
+### 目录列表（browse 与 fs/local 共用）
+
+```json
+{"path":"/data","entries":[{"name":"中文 目录","dir":true}],"truncated":true,"notFound":true,"error":"…"}
+```
+
+`entries` 恒为数组（可为空）；`truncated`、`notFound`、`error` 仅在有值时出现。
+
+---
+
+## 备份库 `repos`
+
+仓库对象：
+
+```json
+{"id":"uuid","name":"r1","endpointId":"…","subPath":"kopia","maintainer":false,"createdAt":"…","retentionWarning":false}
+```
+
+`retentionWarning` 为 true 表示仓库全局保留策略不是永久保留（wfs 任务仍按任务设置保留）。
+
+### GET /api/repos
+→ `200 [repo…]`。该字段按仓库并行检查，不可达仓库最多等 3 秒并缓存失败结果 5 分钟。
+
+### POST /api/repos
+请求：
+
+```json
+{"name":"r1","endpointId":"…","subPath":"kopia","password":"…","mode":"create|connect"}
+```
+
+- `mode=create` 新建库，`connect` 连接已有库。
+- `name`、`password` 必填，端点必须存在，否则 `400`。
+- **同一位置（`endpointId` + 规范化 `subPath`，`a` 与 `/a/` 视为同一位置）已登记 → `409`「该位置已登记备份库」。**
+- 位置与镜像任务的目标重叠 → `400`。
+- 目标已有库（create）→ `409`；密码错误、端点不可达等 → `400`。
+- 成功 → `201 repo`。
+
+### GET /api/repos/locate?endpointId=&subPath=
+向导判断备份库状态。→ `200 {"registered": "repoId"|null, "exists": bool, "error"?: "…"}`。
+
+- `registered`：store 中该端点 + 规范化 `subPath` 已登记的库（重复数据取最早登记的一个）；已登记时 `exists:true` 且**不访问远端**。
+- 未登记：检测该位置下是否存在 `kopia.repository.f`（超时 5 秒）。检测失败 → `200 {"registered":null,"exists":false,"error":"…"}`，前端视为「未知」。
+- 端点不存在 → `404`。
+
+### DELETE /api/repos/{id}
+只断开连接（本机记录与配置），**绝不删除远端数据**。→ `204`；不存在 → `404`。
+
+### GET /api/repos/{id}/recovery
+下载恢复信息文本（`text/plain`，附件 `recovery.txt`）：端点类型、非敏感参数与官方 kopia CLI 连接命令；密码与凭据一律为占位符。
+
+---
+
+## 快照浏览与恢复
+
+均需仓库存在（否则 `404`）。
+
+### GET /api/repos/{id}/snapshots?source=&task=
+→ `200 [{"id","source","startTime","endTime","files","bytes","partial"}…]`。`task` 为任务 ID 时按该任务的源筛选（优先于 `source`），任务不存在 → `400`。
+
+### GET /api/repos/{id}/snapshots/{snap}/ls?path=&offset=&limit=
+列快照内目录。`limit` 默认 200（有上限）。→ `200 {"entries":[{"name","dir","size","modTime","mode"}…],"total":N}`。路径非法 → `400`，不存在 → `404`。
+
+### GET /api/repos/{id}/snapshots/{snap}/file?path=
+下载单个文件（`application/octet-stream`，附件，支持 Range）。目录 → `400`。
+
+### GET /api/repos/{id}/snapshots/{snap}/zip?path=
+流式打包下载文件或目录（`application/zip`）。`path` 为空打包整个快照。
+
+### POST /api/repos/{id}/snapshots/{snap}/restore
+请求 `{"path":"快照内路径","destDir":"/绝对路径","overwrite":false}`。`destDir` 必须是绝对路径，否则 `400`。→ `200 {"ok":true,"files":N,"dirs":N,"bytes":N}`。
+
+---
+
+## 任务 `tasks`
+
+任务对象：
+
+```json
+{
+  "id":"uuid","name":"t1","mode":"backup|mirror",
+  "sourceEndpointId":"","sourcePath":"/src",
+  "targetRepoIds":["repoId"],
+  "mirrorTargets":[{"endpointId":"…","subPath":""}],
+  "mirror":{"deleteMinFiles":50,"deleteRatio":0.1,"trashDays":0},
+  "watch":false,
+  "schedule":{"kind":"manual|daily|weekly|interval|cron","at":"HH:MM","weekday":0,"hours":0,"cron":""},
+  "excludes":[],
+  "retention":{"keepLatest":0,"keepDaily":0,"keepWeekly":0,"keepMonthly":0},
+  "enabled":true
+}
+```
+
+- `mode` 空按 `backup`。`sourceEndpointId` 为空表示本机源，`sourcePath` 必须是绝对路径；非空表示远端源，`sourcePath` 为端点内子路径，且不支持 `watch`。
+- backup：`targetRepoIds` 非空且不重复，`mirrorTargets` 必须为空；`retention` 为 null 表示不另设保留。
+- mirror：`mirrorTargets` 非空，`targetRepoIds` 必须为空；`mirror` 缺省补默认值（`deleteMinFiles` 50、`deleteRatio` 0.1）；`deleteRatio` ∈ (0,1]（0 表示默认），`trashDays` ∈ 0..3650。
+- `schedule` 校验失败 → `400`。
+
+### GET /api/tasks
+→ `200 [task…]`。
+
+### POST /api/tasks
+→ `201 task`。
+- `400`：字段校验失败；镜像目标互相重叠，或与源、与任何仓库位置重叠。
+- `409`：另一个备份任务与它同源并共享目标仓库；另一个镜像任务使用了重叠的目标。
+
+### GET /api/tasks/{id}
+→ `200 task`；不存在 → `404`。
+
+### PUT /api/tasks/{id}
+请求同创建，校验同创建（排除自身）。→ `200 task`。同时清除「已阻止」状态。
+
+### DELETE /api/tasks/{id}
+→ `204`。
+
+### POST /api/tasks/{id}/run
+手动触发一次运行，异步执行。→ `202 {"ok":true}`；不存在 → `404`。
+
+### POST /api/tasks/{id}/confirm
+确认镜像任务中被删除防护阻止的操作，并触发运行。→ `202 {"ok":true}`；当前没有待确认操作 → `409`。
+
+---
+
+## 状态与运行记录
+
+### GET /api/status
+→ `200 [status…]`，每个任务一项：
+
+```json
+{"taskId":"…","running":false,"pending":false,"nextRun":"…"|null,
+ "progress":{"hashedFiles":0,"hashedBytes":0,"uploadedBytes":0,"currentPath":""}|null,
+ "lastStatus":"success","lastFinished":"…"|null,
+ "blocked":false,"blockedMessage":"","watchDegraded":false,
+ "mirrorProgress":{"checkedFiles":0,"transferredFiles":0,"transferredBytes":0,"deletes":0}|null}
+```
+
+`lastStatus` 取值同下方运行记录 `status`，从未运行为 `""`。`mirrorProgress` 仅镜像运行中非 null。
+
+### GET /api/runs?task=&limit=&offset=
+运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。
+
+```json
+{"id":1,"taskId":"…","repoId":"…","targetKind":"repo|endpoint",
+ "status":"running|success|partial|failed|canceled|blocked",
+ "startedAt":"…","finishedAt":"…"|null,"files":0,"bytes":0,"errorCount":0,
+ "message":"","failedPaths":[],"snapshotId":""}
+```
+
+`repoId` 是目标 ID：`targetKind=repo` 时为仓库 ID，`endpoint` 时为端点 ID。
+
+---
+
+## 通知渠道 `notify`
+
+渠道对象：
+
+```json
+{"id":"uuid","name":"飞书","kind":"feishu|webhook","url":"https://…","secret":"******",
+ "mode":"every|throttle|digest","throttleMinutes":0,"digestAt":"HH:MM",
+ "notifyRecovery":false,"enabled":true}
+```
+
+校验：`name` 必填；`kind` 为 `feishu`/`webhook`；`url` 为绝对 http(s) 地址；`mode` 三选一；`throttleMinutes` ≥ 0；`mode=digest` 时 `digestAt` 必填且为 `HH:MM`。失败 → `400`。`secret` 传 `"******"` 保留原值。
+
+### GET /api/notify/channels
+→ `200 [channel…]`。
+
+### POST /api/notify/channels
+→ `201 channel`。
+
+### GET /api/notify/channels/{id}
+→ `200 channel`；不存在 → `404`。
+
+### PUT /api/notify/channels/{id}
+→ `200 channel`。
+
+### DELETE /api/notify/channels/{id}
+→ `204`。
+
+### POST /api/notify/channels/{id}/test
+同步发送一条测试消息。总是 `200 {"ok": bool, "error": ""}`；渠道不存在 → `404`。
+
+Webhook 请求体（`run_finished` 事件）包含 `event`、`task{id,name,mode}`、`target{kind,…}`、`status`、`message`、`startedAt`、`finishedAt`、`files`、`bytes`、`errorCount`。
