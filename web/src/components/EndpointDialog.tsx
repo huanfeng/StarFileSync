@@ -1,5 +1,5 @@
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { api, type Endpoint, type EndpointDraft, type EndpointInput, type EndpointKind } from '../api'
 import { cn } from '../lib/cn'
 import { kindLabels } from '../lib/endpointKinds'
@@ -106,10 +106,14 @@ function EndpointFormBody({
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 测试请求序号：改字段或重新测试都会递增，返回时序号不一致即丢弃迟到的结果
+  const testSeq = useRef(0)
 
   // 改了任何连接信息，上次的测试结果就不再代表当前配置
   function touched() {
+    testSeq.current++
     setTest(null)
+    setTesting(false)
     setError(null)
   }
 
@@ -131,16 +135,19 @@ function EndpointFormBody({
     kind === 'local' ? { kind: 'local' } : browseReady ? { kind: 'draft', endpoint: draft } : null
 
   async function runTest() {
+    const seq = ++testSeq.current
     setTesting(true)
     setError(null)
+    let result: TestResult
     try {
-      setTest(await api.testEndpoint(draft))
+      result = await api.testEndpoint(draft)
     } catch (e) {
       // 400（如改了位置却没重填密码）也作为测试未通过显示
-      setTest({ ok: false, error: (e as Error).message })
-    } finally {
-      setTesting(false)
+      result = { ok: false, error: (e as Error).message }
     }
+    if (seq !== testSeq.current) return
+    setTest(result)
+    setTesting(false)
   }
 
   async function submit(ev: FormEvent) {
@@ -189,7 +196,7 @@ function EndpointFormBody({
                 touched()
               }}
               className={cn(
-                'rounded-[3px] px-3 py-1 text-sm transition-colors disabled:opacity-40',
+                'rounded-sm px-3 py-1 text-sm transition-colors disabled:opacity-40',
                 kind === k ? 'bg-accent text-accent-fg' : 'text-muted hover:bg-surface-hover hover:text-text',
               )}
             >

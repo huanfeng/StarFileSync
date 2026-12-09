@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type Endpoint } from '../api'
@@ -50,6 +50,19 @@ describe('EndpointDialog', () => {
     )
     expect(await screen.findByText('连接成功')).toBeInTheDocument()
     expect(screen.getByText('目录尚不存在，首次使用时会自动创建')).toBeInTheDocument()
+  })
+
+  it('测试进行中改了字段：迟到的结果被丢弃，不显示连接成功', async () => {
+    let resolve!: (v: { ok: boolean; error: string }) => void
+    vi.spyOn(api, 'testEndpoint').mockReturnValue(new Promise((r) => (resolve = r)))
+    renderDialog()
+    await fillSmb()
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    await userEvent.type(screen.getByLabelText('主机'), '2')
+    await act(async () => resolve({ ok: true, error: '' }))
+    expect(screen.queryByText('连接成功')).not.toBeInTheDocument()
+    // 可以针对新配置重新测试
+    expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled()
   })
 
   it('测试失败：显示原因，保存仍可点，旁边提示连接测试未通过', async () => {

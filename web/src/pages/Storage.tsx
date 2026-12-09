@@ -28,16 +28,16 @@ function locationSummary(e: Endpoint): string {
 }
 
 interface Usage {
-  tasks: string[]
-  repos: string[]
+  tasks: { id: string; name: string }[]
+  repos: { id: string; name: string }[]
 }
 
 function usageOf(e: Endpoint, tasks: Task[], repos: Repo[]): Usage {
   return {
     tasks: tasks
       .filter((t) => t.sourceEndpointId === e.id || t.mirrorTargets.some((m) => m.endpointId === e.id))
-      .map((t) => t.name),
-    repos: repos.filter((r) => r.endpointId === e.id).map((r) => r.name),
+      .map((t) => ({ id: t.id, name: t.name })),
+    repos: repos.filter((r) => r.endpointId === e.id).map((r) => ({ id: r.id, name: r.name })),
   }
 }
 
@@ -143,13 +143,13 @@ export function Storage() {
                         <span className="text-muted">未使用</span>
                       ) : (
                         <div className="flex flex-wrap gap-1">
-                          {u.tasks.map((n) => (
-                            <Badge key={`t-${n}`} tone="accent">
-                              任务：{n}
+                          {u.tasks.map((t) => (
+                            <Badge key={t.id} tone="accent">
+                              任务：{t.name}
                             </Badge>
                           ))}
-                          {u.repos.map((n) => (
-                            <Badge key={`r-${n}`}>备份库：{n}</Badge>
+                          {u.repos.map((r) => (
+                            <Badge key={r.id}>备份库：{r.name}</Badge>
                           ))}
                         </div>
                       )}
