@@ -6,6 +6,7 @@ import { Notify } from './pages/Notify'
 import { Overview } from './pages/Overview'
 import { Repos } from './pages/Repos'
 import { RepoDetail } from './pages/repos/RepoDetail'
+import { BrowseRedirect } from './pages/repos/BrowseRedirect'
 import { Settings } from './pages/Settings'
 import { Runs } from './pages/Runs'
 import { TaskEdit } from './pages/tasks/TaskEdit'
@@ -23,7 +24,7 @@ export default function App() {
           <Route path="tasks" element={<TaskList />} />
           <Route path="tasks/new" element={<TaskWizard />} />
           <Route path="tasks/:id" element={<TaskEdit />} />
-          <Route path="browse" element={<Navigate to="/repos" replace />} />
+          <Route path="browse" element={<BrowseRedirect />} />
           <Route path="runs" element={<Runs />} />
           <Route path="storage" element={<Storage />} />
           <Route path="repos" element={<Repos />} />

@@ -174,7 +174,7 @@ describe('TaskList', () => {
     expect(await within(mrow).findByText(/NAS/)).toBeInTheDocument()
     expect(within(mrow).queryByRole('button', { name: '浏览版本' })).not.toBeInTheDocument()
     await userEvent.click(within(row).getByRole('button', { name: '浏览版本' }))
-    expect(screen.getByTestId('where')).toHaveTextContent('/browse?task=t2')
+    expect(screen.getByTestId('where')).toHaveTextContent('/repos/r1?task=t2')
   })
 
   it('删除先确认，确认后调用 deleteTask', async () => {

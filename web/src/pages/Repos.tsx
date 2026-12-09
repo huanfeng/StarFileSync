@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Download, Link2, Unplug } from 'lucide-react'
 import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, type Repo, type RepoInput } from '../api'
 import { RepoForm } from '../components/RepoForm'
@@ -12,6 +13,7 @@ import { qk, useEndpoints, useRepos } from '../lib/queries'
 
 export function Repos() {
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const confirm = useConfirm()
   const repos = useRepos()
   const endpoints = useEndpoints()
@@ -108,9 +110,18 @@ export function Repos() {
             </thead>
             <tbody>
               {list.map((r) => (
-                <tr key={r.id} className="border-b border-border last:border-0 hover:bg-surface-hover">
+                <tr
+                  key={r.id}
+                  className="cursor-pointer border-b border-border last:border-0 hover:bg-surface-hover"
+                  onClick={(e) => {
+                    // 点行内按钮/链接时由它们自己处理
+                    if (!(e.target as HTMLElement).closest('a,button')) navigate(`/repos/${encodeURIComponent(r.id)}`)
+                  }}
+                >
                   <td className="px-3 py-2">
-                    <span className="font-medium">{r.name}</span>
+                    <Link to={`/repos/${encodeURIComponent(r.id)}`} className="font-medium hover:text-accent hover:underline">
+                      {r.name}
+                    </Link>
                     {r.retentionWarning && (
                       <Badge
                         tone="warning"
