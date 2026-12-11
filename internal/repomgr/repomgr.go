@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/kopia/kopia/repo"
@@ -56,11 +57,27 @@ var neverCompress = []string{
 type Manager struct {
 	cfg config.Config
 	st  *store.Store
+
+	nodeMu   sync.RWMutex
+	nodeName string // 当前节点名；运行期可由设置页修改
 }
 
 // New 创建 Manager。调用前进程内须已调用 blobstore.Register。
 func New(cfg config.Config, st *store.Store) *Manager {
-	return &Manager{cfg: cfg, st: st}
+	return &Manager{cfg: cfg, st: st, nodeName: cfg.NodeName}
+}
+
+// SetNodeName 更新节点名；之后新建/连接的仓库使用新名（已连接的不受影响）。并发安全。
+func (m *Manager) SetNodeName(name string) {
+	m.nodeMu.Lock()
+	defer m.nodeMu.Unlock()
+	m.nodeName = name
+}
+
+func (m *Manager) currentNodeName() string {
+	m.nodeMu.RLock()
+	defer m.nodeMu.RUnlock()
+	return m.nodeName
 }
 
 // DefaultGlobalPolicy 返回新仓库写入的全局策略。
@@ -271,7 +288,7 @@ func (m *Manager) storage(ctx context.Context, r store.Repo, isCreate bool) (blo
 }
 
 func (m *Manager) connect(ctx context.Context, cfgFile string, st blob.Storage, r store.Repo) error {
-	host := m.cfg.NodeName
+	host := m.currentNodeName()
 	if host == "" {
 		host = defaultHostname
 	}

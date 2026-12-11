@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -71,12 +72,23 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badf("节点名称不能为空"))
 		return
 	}
+	if utf8.RuneCountInString(name) > 64 {
+		writeErr(w, badf("节点名称不能超过 64 个字符"))
+		return
+	}
+	if strings.ContainsAny(name, "@:/") {
+		writeErr(w, badf("节点名称不能包含 @ : / 字符"))
+		return
+	}
 	if err := s.d.Store.SetSetting(r.Context(), nodeNameKey, name); err != nil {
 		writeErr(w, err)
 		return
 	}
 	if s.d.Notifier != nil {
 		s.d.Notifier.SetNodeName(name)
+	}
+	if s.d.Repos != nil {
+		s.d.Repos.SetNodeName(name)
 	}
 	writeJSON(w, 200, map[string]string{"nodeName": name})
 }

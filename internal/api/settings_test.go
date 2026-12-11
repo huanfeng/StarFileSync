@@ -127,3 +127,12 @@ func TestAPI_ChangePasswordLockout(t *testing.T) {
 	e.call("POST", "/api/settings/password", map[string]any{"old": "admin-pass-1", "new": "new-pass-123"}, 429, nil)
 	e.call("POST", "/api/login", map[string]any{"password": "admin-pass-1"}, 429, nil)
 }
+
+func TestAPI_SettingsNodeNameValidation(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	for _, bad := range []string{"", "   ", strings.Repeat("a", 65), "a@b", "a:b", "a/b"} {
+		e.call("PUT", "/api/settings", map[string]string{"nodeName": bad}, 400, nil)
+	}
+	e.call("PUT", "/api/settings", map[string]string{"nodeName": strings.Repeat("好", 64)}, 200, nil)
+}
