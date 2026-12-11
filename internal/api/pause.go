@@ -36,6 +36,8 @@ func (s *Server) putPause(w http.ResponseWriter, r *http.Request) {
 	if *req.Paused {
 		val = "1"
 	}
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
 	if err := s.d.Store.SetSetting(r.Context(), pausedKey, val); err != nil {
 		writeErr(w, err)
 		return

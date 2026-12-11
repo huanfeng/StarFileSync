@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,5 +183,24 @@ func TestAPI_StatusLastMessage(t *testing.T) {
 	})
 	if last == "" {
 		t.Error("失败运行的 lastMessage 应非空")
+	}
+}
+
+func TestAPI_PauseConcurrentPutConsistent(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(v bool) {
+			defer wg.Done()
+			e.do("PUT", "/api/pause", map[string]any{"paused": v})
+		}(i%2 == 0)
+	}
+	wg.Wait()
+	var p pauseResp
+	e.call("GET", "/api/pause", nil, 200, &p)
+	if p.Paused != e.deps.Runner.Paused() {
+		t.Fatalf("settings=%v runner=%v 不一致", p.Paused, e.deps.Runner.Paused())
 	}
 }

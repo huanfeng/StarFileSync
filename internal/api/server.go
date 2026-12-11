@@ -42,6 +42,9 @@ type Server struct {
 
 	// globalForever 缓存各仓库全局保留策略是否永久保留（repoID → bool），见 retentionWarning。
 	globalForever sync.Map
+
+	// pauseMu 串行化 PUT /api/pause，使 settings 与 runner 暂停状态不会交错不一致。
+	pauseMu sync.Mutex
 }
 
 // New 创建 Server。

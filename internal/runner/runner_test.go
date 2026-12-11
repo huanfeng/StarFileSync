@@ -1210,3 +1210,20 @@ func TestRunner_LastMessage(t *testing.T) {
 		t.Errorf("LastMessage after success = %q", s.LastMessage)
 	}
 }
+
+func TestRunner_LastMessagePrefersFailedTarget(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1", "r2"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, repoID string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		if repoID == "r1" {
+			return backup.Result{Status: backup.StatusSuccess, Message: "保留策略告警"}
+		}
+		return backup.Result{Status: backup.StatusFailed, Message: "目标不可写"}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "done", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	if s, _ := statusOf(r, "t1"); s.LastMessage != "目标不可写" {
+		t.Errorf("LastMessage = %q, want 失败目标的消息", s.LastMessage)
+	}
+}

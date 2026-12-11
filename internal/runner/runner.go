@@ -739,7 +739,7 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	r.mu.Unlock()
 
 	var statuses, blockedMsgs []string
-	var lastMsg string
+	var lastMsg, failMsg string // lastMsg：首个非空消息；failMsg：首个非成功目标的消息（优先）
 	for _, tg := range targets {
 		if ctx.Err() != nil {
 			break // 正在关闭：剩余目标不再开始
@@ -753,6 +753,9 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 		if lastMsg == "" {
 			lastMsg = run.Message
 		}
+		if failMsg == "" && run.Status != backup.StatusSuccess {
+			failMsg = run.Message
+		}
 		if run.Status == backup.StatusBlocked {
 			blockedMsgs = append(blockedMsgs, run.Message)
 		}
@@ -761,6 +764,9 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	fin := r.now()
 	r.mu.Lock()
 	ts.running, ts.progress, ts.mirrorProgress = false, nil, nil
+	if failMsg != "" {
+		lastMsg = failMsg
+	}
 	if len(statuses) > 0 {
 		ts.lastStatus, ts.lastFinished, ts.lastMessage = aggregate(statuses), &fin, lastMsg
 		ts.blocked, ts.blockedMsg = len(blockedMsgs) > 0, strings.Join(blockedMsgs, "; ")

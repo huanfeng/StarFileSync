@@ -7,7 +7,7 @@
 - 基础路径 `/api`，请求与响应均为 JSON（`Content-Type: application/json`），UTF-8。
 - 请求体上限 1 MiB；JSON 中出现未知字段按 400 处理；请求体后不得有多余内容。
 - **认证**：单管理员，登录后服务端下发 `wfs_session` Cookie（HttpOnly、SameSite=Strict，默认有效期 7 天，登录时 `remember=true` 为 30 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
-- **本机令牌**（供桌面托盘等本机程序使用）：引擎启动时在 `<dataDir>/local-token` 生成 64 个 hex 字符（32 字节随机，权限 0600，已存在则沿用）。请求带 `Authorization: Bearer <token>`，且来源地址（`RemoteAddr`）为回环地址（127.0.0.0/8 或 ::1）、令牌常量时间比较一致时，视为已登录，无需 Cookie。令牌错误或来源非回环时按无会话处理（`401 login required`），不计入登录失败锁定。令牌不会出现在日志或任何 API 响应中。注意：Docker 端口映射下请求来源是网桥网关而非回环，所以令牌只在同一主机网络命名空间内（直接运行的进程）有效，容器外访问映射端口仍须用密码登录。
+- **本机令牌**（供桌面托盘等本机程序使用）：引擎启动时在 `<dataDir>/local-token` 生成 64 个 hex 字符（32 字节随机，权限 0600，已存在则沿用）。请求带 `Authorization: Bearer <token>`，且来源地址（`RemoteAddr`）为回环地址（127.0.0.0/8 或 ::1）、令牌常量时间比较一致时，视为已登录，无需 Cookie。令牌错误或来源非回环时按无会话处理（`401 login required`），不计入登录失败锁定。令牌不会出现在日志或任何 API 响应中。注意：Docker 端口映射下请求来源是网桥网关而非回环，所以令牌只在同一主机网络命名空间内（直接运行的进程）有效，容器外访问映射端口仍须用密码登录。同样地，同主机的反向代理会把外部请求变成回环来源，此时本机令牌是唯一屏障：不要把引擎放在同机反向代理之后并泄露令牌。
 - **错误格式**：`{"error": "原因"}`。状态码约定：
   - `400` 参数错误 / 校验失败；
   - `401` 未登录；
@@ -262,7 +262,7 @@
  "mirrorProgress":{"checkedFiles":0,"transferredFiles":0,"transferredBytes":0,"deletes":0}|null}
 ```
 
-`lastStatus` 取值同下方运行记录 `status`，从未运行为 `""`。`lastMessage` 是最近一次已完成运行中任一目标的非空 `message`（失败/部分/阻止原因），没有则 `""`。`mirrorProgress` 仅镜像运行中非 null。
+`lastStatus` 取值同下方运行记录 `status`，从未运行为 `""`。`lastMessage` 是最近一次已完成运行中的消息：优先取未成功目标（失败/部分/阻止）的 `message`，没有再取任一目标的首个非空 `message`，都没有则 `""`。`mirrorProgress` 仅镜像运行中非 null。
 
 ### GET /api/runs?task=&limit=&offset=
 运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。
