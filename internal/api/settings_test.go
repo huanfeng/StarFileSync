@@ -116,3 +116,14 @@ func TestAPI_LoginRemember(t *testing.T) {
 		}
 	}
 }
+
+func TestAPI_ChangePasswordLockout(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	for i := 0; i < maxFailures; i++ {
+		e.call("POST", "/api/settings/password", map[string]any{"old": "bad", "new": "new-pass-123"}, 400, nil)
+	}
+	// 已锁定：即使旧密码正确也返回 429，且登录同样被锁。
+	e.call("POST", "/api/settings/password", map[string]any{"old": "admin-pass-1", "new": "new-pass-123"}, 429, nil)
+	e.call("POST", "/api/login", map[string]any{"password": "admin-pass-1"}, 429, nil)
+}

@@ -90,18 +90,27 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// 与 setup/login 共用锁，避免并发改密码互相覆盖。
+	// 与 setup 共用锁，串行化写入 admin_hash，避免并发改密码互相覆盖。
 	s.auth.setupMu.Lock()
 	defer s.auth.setupMu.Unlock()
+	// 旧密码校验与登录共用失败计数/锁定，防止持有会话者无限猜原密码。
+	if !s.auth.tryBegin() {
+		w.Header().Set("Retry-After", "30")
+		writeError(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
+		return
+	}
 	hash, err := s.adminHash(r)
 	if err != nil {
+		s.auth.release()
 		writeErr(w, err)
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Old)) != nil {
+		s.auth.fail()
 		writeErr(w, badf("原密码不正确"))
 		return
 	}
+	s.auth.succeed()
 	if len(req.New) < minPasswordLen || len(req.New) > maxPasswordLen {
 		writeErr(w, badf("password must be %d-%d bytes", minPasswordLen, maxPasswordLen))
 		return

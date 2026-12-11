@@ -57,11 +57,11 @@ func run() error {
 	defer st.Close()
 
 	// settings 中的 node_name 优先于 --node-name。
-	if name, err := api.ResolveNodeName(context.Background(), st, cfg.NodeName); err != nil {
+	name, err := api.ResolveNodeName(context.Background(), st, cfg.NodeName)
+	if err != nil {
 		return err
-	} else {
-		cfg.NodeName = name
 	}
+	cfg.NodeName = name
 
 	blobstore.Register(st.GetEndpoint)
 	mgr := repomgr.New(cfg, st)
