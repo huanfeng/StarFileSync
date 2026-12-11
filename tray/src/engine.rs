@@ -118,13 +118,21 @@ impl EngineProcess {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
-            // 父「线程」退出时给子进程发 SIGTERM。拉起引擎的是轮询线程（或自检的主线程），
-            // 两者都活到进程结束，所以效果等同于「托盘进程没了就结束引擎」。
-            // SAFETY: pre_exec 闭包在 fork 后、exec 前运行，prctl 是 async-signal-safe 的系统调用。
+            // 拉起引擎的「线程」结束时，内核给引擎发 SIGTERM（PDEATHSIG 按线程而非进程触发）。
+            // 调用方须保证拉起线程活到进程结束：托盘里是轮询线程（退出流程中 park 住，
+            // 见 main.rs `park_forever`），自检里是主线程。
+            let parent = std::process::id();
+            // SAFETY: pre_exec 闭包在 fork 后、exec 前运行；prctl / getppid / _exit 都是
+            // async-signal-safe 的系统调用，闭包不分配内存。
             unsafe {
-                cmd.pre_exec(|| {
+                cmd.pre_exec(move || {
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                         return Err(std::io::Error::last_os_error());
+                    }
+                    // 经典竞态：托盘在 fork 与 prctl 之间就已退出时，信号不会再来，
+                    // 此时父进程已变（被收养），直接退出，免得成为孤儿。
+                    if libc::getppid() as u32 != parent {
+                        libc::_exit(1);
                     }
                     Ok(())
                 });
@@ -174,7 +182,8 @@ impl EngineProcess {
             if sent {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < deadline {
-                    if let Ok(Some(_)) = self.child.try_wait() {
+                    if let Ok(Some(status)) = self.child.try_wait() {
+                        eprintln!("[wfs-tray] 引擎已退出（{status}）");
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -184,7 +193,9 @@ impl EngineProcess {
         if let Err(e) = self.child.kill() {
             eprintln!("[wfs-tray] 结束引擎子进程失败：{e}");
         }
-        let _ = self.child.wait();
+        if let Ok(status) = self.child.wait() {
+            eprintln!("[wfs-tray] 引擎已强制结束（{status}）");
+        }
     }
 }
 

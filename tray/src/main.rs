@@ -257,7 +257,8 @@ fn poll_loop(client: Client, cfg: TrayConfig, engine: SharedSlot, tx: Sender<Msg
         // 主线程已先挂上「正在关闭」的话，这里就不再拉起。
         let mut slot = engine.lock().unwrap_or_else(|e| e.into_inner());
         if slot.closing {
-            return;
+            // 本线程没拉起过引擎，返回无妨；但统一停住更不容易在日后改坏。
+            park_forever();
         }
         match engine::ensure_running(&client, &cfg) {
             Ok(p) => slot.proc = p,
@@ -282,12 +283,22 @@ fn poll_loop(client: Client, cfg: TrayConfig, engine: SharedSlot, tx: Sender<Msg
                 })
             }
         };
-        if let Some(m) = msg {
-            if tx.send(m).is_err() {
-                return; // UI 已退出
-            }
+        let ui_gone = msg.is_some_and(|m| tx.send(m).is_err());
+        if ui_gone || engine.lock().unwrap_or_else(|e| e.into_inner()).closing {
+            park_forever();
         }
         std::thread::sleep(POLL_EVERY);
+    }
+}
+
+/// 让本线程活到进程结束、不再做事。
+///
+/// 引擎是本线程拉起的，Linux 的 `PR_SET_PDEATHSIG` 绑的是「拉起它的线程」：线程一结束，
+/// 内核就给引擎补发一个 SIGTERM。引擎收到第一个 SIGTERM（主线程 `stop`）后已恢复默认
+/// 信号处理，这第二个会把还在优雅收尾的引擎直接杀掉。所以退出流程里本线程绝不能返回。
+fn park_forever() -> ! {
+    loop {
+        std::thread::park();
     }
 }
 
