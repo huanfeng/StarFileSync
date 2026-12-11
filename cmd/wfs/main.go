@@ -32,6 +32,9 @@ func main() {
 	}
 }
 
+// version 由 -ldflags "-X main.version=..." 注入。
+var version = "dev"
+
 // defaultMemoryLimit 是未设置 GOMEMLIMIT 时的软内存上限（见 docs/perf-baseline.md）。
 const defaultMemoryLimit = 768 << 20
 
@@ -53,6 +56,13 @@ func run() error {
 	}
 	defer st.Close()
 
+	// settings 中的 node_name 优先于 --node-name。
+	if name, err := api.ResolveNodeName(context.Background(), st, cfg.NodeName); err != nil {
+		return err
+	} else {
+		cfg.NodeName = name
+	}
+
 	blobstore.Register(st.GetEndpoint)
 	mgr := repomgr.New(cfg, st)
 
@@ -73,7 +83,8 @@ func run() error {
 	rn.Start(ctx)
 
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName}).Handler())
+	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName,
+		Version: version, DataDir: cfg.DataDir, InDocker: os.Getenv("WFS_IN_DOCKER") == "1"}).Handler())
 	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{
@@ -83,7 +94,7 @@ func run() error {
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-	slog.Info("wfs 已启动", "listen", cfg.Listen, "dataDir", cfg.DataDir)
+	slog.Info("wfs 已启动", "version", version, "listen", cfg.Listen, "dataDir", cfg.DataDir)
 
 	var serveErr error
 	select {
