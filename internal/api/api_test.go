@@ -68,7 +68,7 @@ func newEnv(t *testing.T) *testEnv {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Start(ctx)
 	nt := notify.New(st, notify.DefaultSenders(), time.Now)
-	deps := Deps{Store: st, Repos: m, Runner: r, Notifier: nt, NodeName: cfg.NodeName}
+	deps := Deps{Store: st, Repos: m, Runner: r, Notifier: nt, NodeName: cfg.NodeName, LocalToken: testLocalToken}
 	s := New(deps)
 	srv := httptest.NewServer(s.Handler())
 	jar, _ := cookiejar.New(nil)

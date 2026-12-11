@@ -28,6 +28,8 @@ type statusDTO struct {
 	BlockedMessage string             `json:"blockedMessage"`
 	WatchDegraded  bool               `json:"watchDegraded"`
 	MirrorProgress *mirrorProgressDTO `json:"mirrorProgress"` // 仅镜像运行中非 null
+	// LastMessage 是最近一次已完成运行中任一目标的非空消息（失败/部分/阻止原因），没有则 ""。
+	LastMessage string `json:"lastMessage"`
 }
 
 type mirrorProgressDTO struct {
@@ -43,7 +45,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	for _, st := range list {
 		d := statusDTO{TaskID: st.TaskID, Running: st.Running, Pending: st.Pending, NextRun: st.NextRun,
 			LastStatus: st.LastStatus, LastFinished: st.LastFinished,
-			Blocked: st.Blocked, BlockedMessage: st.BlockedMessage, WatchDegraded: st.WatchDegraded}
+			Blocked: st.Blocked, BlockedMessage: st.BlockedMessage, WatchDegraded: st.WatchDegraded,
+			LastMessage: st.LastMessage}
 		if p := st.Progress; p != nil {
 			d.Progress = &progressDTO{p.HashedFiles, p.HashedBytes, p.UploadedBytes, p.CurrentPath}
 		}

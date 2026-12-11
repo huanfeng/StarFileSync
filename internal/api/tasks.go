@@ -370,3 +370,20 @@ func (s *Server) confirmTask(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
+
+// runAllTasks 对所有已启用任务各触发一次运行（不受全局暂停影响）。
+func (s *Server) runAllTasks(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.d.Store.ListTasks(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n := 0
+	for _, t := range tasks {
+		if t.Enabled {
+			s.d.Runner.Trigger(t.ID)
+			n++
+		}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "count": n})
+}

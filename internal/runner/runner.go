@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/huanfeng/wind-filesync/internal/backup"
@@ -94,6 +95,8 @@ type TaskStatus struct {
 	BlockedMessage string // 拦截原因；多个目标被拦时用 "; " 连接
 	// WatchDegraded 表示文件监听已退化为定期扫描（见 SetWatchDegraded）。
 	WatchDegraded bool
+	// LastMessage 是最近一次已完成运行中任一目标的非空消息（失败/部分/阻止原因）；没有则为空。
+	LastMessage string
 }
 
 // Runner 调度并执行备份任务。
@@ -111,6 +114,8 @@ type Runner struct {
 	events chan Event
 
 	reload chan struct{} // 容量 1：唤醒调度循环
+	// paused 为 true 时定时与文件监听触发都不发起新运行（手动 Trigger 不受影响）。
+	paused atomic.Bool
 	wg     sync.WaitGroup
 
 	mu           sync.Mutex
@@ -147,6 +152,7 @@ type taskState struct {
 	mirrorProgress *mirror.Progress
 	lastStatus     string
 	lastFinished   *time.Time
+	lastMessage    string
 
 	// confirm 是 Confirm 为被拦目标登记的一次性批准（lockKey -> 批准的计划删除数；
 	// 备份目标为 0），下一次 runTask 开始时整体消费。只对当时被拦的目标生效。
@@ -345,6 +351,21 @@ func (r *Runner) SetWatchDegraded(taskID string, degraded bool) {
 // Wait 阻塞直到 Start 启动的所有 goroutine 退出（需先取消 Start 的 ctx）。
 func (r *Runner) Wait() { r.wg.Wait() }
 
+// SetPaused 设置全局暂停：暂停期间定时、文件监听及监听退化后的定期扫描都不发起新运行，
+// 正在运行的不打断，手动 Trigger 不受影响。
+func (r *Runner) SetPaused(p bool) { r.paused.Store(p) }
+
+// Paused 返回当前是否全局暂停。
+func (r *Runner) Paused() bool { return r.paused.Load() }
+
+// autoTrigger 是自动触发（监听、退化扫描）的入口：暂停时丢弃。
+func (r *Runner) autoTrigger(taskID string) {
+	if r.paused.Load() {
+		return
+	}
+	r.Trigger(taskID)
+}
+
 // Trigger 请求立即运行任务（手动运行，不检查 Enabled）。任务正在运行时，多次触发合并为一次后续运行。
 func (r *Runner) Trigger(taskID string) {
 	r.mu.Lock()
@@ -375,10 +396,11 @@ func (r *Runner) Status() []TaskStatus {
 			continue
 		}
 		s := TaskStatus{
-			TaskID:     id,
-			Running:    ts.running,
-			Pending:    len(ts.trigger) > 0,
-			LastStatus: ts.lastStatus,
+			TaskID:      id,
+			Running:     ts.running,
+			Pending:     len(ts.trigger) > 0,
+			LastStatus:  ts.lastStatus,
+			LastMessage: ts.lastMessage,
 
 			Blocked:        ts.blocked,
 			BlockedMessage: ts.blockedMsg,
@@ -510,7 +532,7 @@ func (r *Runner) startWatchLocked(id string, t store.Task) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	e := &watchEntry{path: t.SourcePath, excludes: strings.Join(t.Excludes, "\n"), ctx: ctx, cancel: cancel}
 	w, err := newWatcher(t.SourcePath, t.Excludes, watchDebounceDur,
-		func() { r.Trigger(id) },
+		func() { r.autoTrigger(id) },
 		func(degraded bool) { r.watchDegraded(id, e, degraded) })
 	r.watchers[id] = e
 	if err != nil {
@@ -547,7 +569,7 @@ func (r *Runner) watchDegraded(id string, e *watchEntry, degraded bool) {
 // pollDegraded 在监听退化后立即触发一次（可能已漏掉事件），之后每 degradedInterval 触发一次。
 func (r *Runner) pollDegraded(ctx context.Context, id string) {
 	defer r.wg.Done()
-	r.Trigger(id)
+	r.autoTrigger(id)
 	tk := time.NewTicker(degradedInterval)
 	defer tk.Stop()
 	for {
@@ -555,7 +577,7 @@ func (r *Runner) pollDegraded(ctx context.Context, id string) {
 		case <-ctx.Done():
 			return
 		case <-tk.C:
-			r.Trigger(id)
+			r.autoTrigger(id)
 		}
 	}
 }
@@ -572,6 +594,7 @@ func (r *Runner) loadLastRunLocked(ctx context.Context, id string, ts *taskState
 	}
 	ts.lastStatus = runs[0].Status
 	ts.lastFinished = runs[0].FinishedAt
+	ts.lastMessage = runs[0].Message
 	if runs[0].Status == backup.StatusBlocked {
 		ts.blocked, ts.blockedMsg, ts.blockedUnknown = true, runs[0].Message, true
 	}
@@ -612,9 +635,11 @@ func (r *Runner) fireDue() time.Duration {
 			continue
 		}
 		if !now.Before(*ts.next) {
-			select {
-			case ts.trigger <- struct{}{}:
-			default:
+			if !r.paused.Load() {
+				select {
+				case ts.trigger <- struct{}{}:
+				default:
+				}
 			}
 			ts.next = nextRun(ts.spec, now)
 			if ts.next == nil {
@@ -714,6 +739,7 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	r.mu.Unlock()
 
 	var statuses, blockedMsgs []string
+	var lastMsg string
 	for _, tg := range targets {
 		if ctx.Err() != nil {
 			break // 正在关闭：剩余目标不再开始
@@ -724,6 +750,9 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 		}
 		run := r.runTarget(ctx, t, tg, skip, approved, ts)
 		statuses = append(statuses, run.Status)
+		if lastMsg == "" {
+			lastMsg = run.Message
+		}
 		if run.Status == backup.StatusBlocked {
 			blockedMsgs = append(blockedMsgs, run.Message)
 		}
@@ -733,7 +762,7 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 	r.mu.Lock()
 	ts.running, ts.progress, ts.mirrorProgress = false, nil, nil
 	if len(statuses) > 0 {
-		ts.lastStatus, ts.lastFinished = aggregate(statuses), &fin
+		ts.lastStatus, ts.lastFinished, ts.lastMessage = aggregate(statuses), &fin, lastMsg
 		ts.blocked, ts.blockedMsg = len(blockedMsgs) > 0, strings.Join(blockedMsgs, "; ")
 		ts.blockedUnknown = false // 本次运行已重新得到被拦目标的精确记录
 	}

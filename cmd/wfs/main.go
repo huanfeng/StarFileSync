@@ -75,7 +75,16 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	localToken, err := config.EnsureLocalToken(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	paused, err := api.LoadPaused(context.Background(), st)
+	if err != nil {
+		return err
+	}
 	rn := runner.New(st, mgr, time.Now)
+	rn.SetPaused(paused)
 	nt := notify.New(st, notify.DefaultSenders(), time.Now)
 	nt.SetNodeName(cfg.NodeName)
 	nt.Start(ctx)
@@ -84,7 +93,7 @@ func run() error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName,
-		Version: version, DataDir: cfg.DataDir, InDocker: os.Getenv("WFS_IN_DOCKER") == "1"}).Handler())
+		Version: version, DataDir: cfg.DataDir, InDocker: os.Getenv("WFS_IN_DOCKER") == "1", LocalToken: localToken}).Handler())
 	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{

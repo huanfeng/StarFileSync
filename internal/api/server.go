@@ -30,6 +30,8 @@ type Deps struct {
 	Version  string
 	DataDir  string
 	InDocker bool
+	// LocalToken 是本机令牌（见 docs/api.md 认证一节）；空表示不启用 Bearer 认证。
+	LocalToken string
 }
 
 // Server 是 HTTP API 服务。
@@ -90,6 +92,11 @@ func (s *Server) routes() {
 	priv("DELETE /api/tasks/{id}", s.deleteTask)
 	priv("POST /api/tasks/{id}/run", s.runTask)
 	priv("POST /api/tasks/{id}/confirm", s.confirmTask)
+
+	priv("POST /api/tasks/run-all", s.runAllTasks)
+
+	priv("GET /api/pause", s.getPause)
+	priv("PUT /api/pause", s.putPause)
 
 	priv("GET /api/status", s.status)
 	priv("GET /api/runs", s.listRuns)

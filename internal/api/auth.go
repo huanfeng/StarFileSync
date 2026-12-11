@@ -2,9 +2,12 @@ package api
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -132,6 +135,10 @@ func (s *Server) setCookie(w http.ResponseWriter, tok string, exp time.Time) {
 
 func (s *Server) requireLogin(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.localTokenOK(r) {
+			h(w, r)
+			return
+		}
 		c, err := r.Cookie(cookieName)
 		if err != nil || !s.auth.valid(c.Value) {
 			writeError(w, http.StatusUnauthorized, "login required")
@@ -139,6 +146,28 @@ func (s *Server) requireLogin(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// localTokenOK 判断请求是否带有正确的本机令牌：Authorization: Bearer <token>、来源为回环地址、
+// 令牌常量时间比较一致。令牌错误不计入登录失败锁定，调用方按无会话处理（401）。
+func (s *Server) localTokenOK(r *http.Request) bool {
+	if s.d.LocalToken == "" {
+		return false
+	}
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(h[len(prefix):]), []byte(s.d.LocalToken)) == 1
 }
 
 type passwordReq struct {
