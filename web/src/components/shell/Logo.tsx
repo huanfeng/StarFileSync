@@ -21,9 +21,9 @@ export function Logo() {
   return (
     <div className="flex items-center gap-2 px-2 py-1">
       <LogoMark className="size-6 shrink-0 text-accent" />
-      <div className="flex min-w-0 items-baseline gap-1.5">
-        <span className="truncate text-base font-semibold">wind-filesync</span>
-        {info.data?.version && <span className="shrink-0 text-xs text-muted">{info.data.version}</span>}
+      <div className="flex min-w-0 flex-col leading-tight">
+        <span className="text-base font-semibold">wind-filesync</span>
+        {info.data?.version && <span className="truncate text-xs text-muted">{info.data.version}</span>}
       </div>
     </div>
   )

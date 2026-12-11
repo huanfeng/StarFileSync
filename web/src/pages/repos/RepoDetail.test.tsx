@@ -100,6 +100,17 @@ describe('RepoDetail', () => {
     expect(await within(dlg).findByText(/恢复完成/)).toBeInTheDocument()
   })
 
+  it('?task 指向不存在的任务时提示并可显示全部', async () => {
+    const snaps = mockBase([snap('s1', '/src', '2026-01-01T00:00:00Z')])
+    vi.spyOn(api, 'lsSnapshot').mockResolvedValue({ entries: [entry], total: 1 })
+    renderAt('/repos/r1?task=gone')
+    expect(await screen.findByText('任务不存在或已删除')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '显示全部' }))
+    expect(await screen.findByText('a.txt')).toBeInTheDocument()
+    expect(snaps).toHaveBeenCalledWith('r1', undefined)
+    expect(screen.queryByText('任务不存在或已删除')).not.toBeInTheDocument()
+  })
+
   it('备份库不存在时提示', async () => {
     mockBase([])
     renderAt('/repos/nope')

@@ -4,13 +4,15 @@ import { api } from '../api'
 import { Button } from '../components/ui/button'
 import { Card } from '../components/ui/card'
 import { Field } from '../components/ui/field'
+import { LogoMark } from '../components/shell/Logo'
 import { Input } from '../components/ui/input'
 
 function AuthShell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg p-4 text-text">
       <Card className="w-full max-w-sm p-6">
-        <h1 className="mb-4 text-lg font-semibold">{title}</h1>
+        <LogoMark className="mx-auto mb-3 size-10 text-accent" />
+        <h1 className="mb-4 text-center text-lg font-semibold">{title}</h1>
         {children}
       </Card>
     </div>
@@ -92,6 +94,7 @@ export function Login() {
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           保持登录（30 天）
         </label>
+        <p className="-mt-1 text-xs text-muted">服务重启后需重新登录</p>
         <Button type="submit" variant="primary" className="w-full">
           登录
         </Button>

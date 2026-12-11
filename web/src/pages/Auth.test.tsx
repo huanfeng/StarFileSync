@@ -27,6 +27,12 @@ describe('Login', () => {
     await waitFor(() => expect(login).toHaveBeenCalledWith('secret-pw', true))
   })
 
+  it('标题上方有 Logo，保持登录提示服务重启后需重新登录', () => {
+    const { container } = renderPage(<Login />)
+    expect(container.querySelector('svg')).toBeInTheDocument()
+    expect(screen.getByText(/服务重启后需重新登录/)).toBeInTheDocument()
+  })
+
   it('默认不保持登录', async () => {
     const login = vi.spyOn(api, 'login').mockResolvedValue({ ok: true })
     renderPage(<Login />)

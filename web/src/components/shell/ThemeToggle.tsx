@@ -1,6 +1,6 @@
 import { Monitor, Moon, Sun } from 'lucide-react'
-import { useState } from 'react'
-import { getTheme, setTheme, type Theme } from '../../lib/theme'
+import { useSyncExternalStore } from 'react'
+import { getTheme, setTheme, subscribeTheme, type Theme } from '../../lib/theme'
 import { Button } from '../ui/button'
 
 const NEXT: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' }
@@ -12,11 +12,9 @@ const META: Record<Theme, { icon: typeof Sun; label: string }> = {
 
 /** 在 跟随系统 → 浅色 → 深色 之间循环 */
 export function ThemeToggle({ className }: { className?: string }) {
-  const [theme, setThemeState] = useState<Theme>(getTheme)
+  const theme = useSyncExternalStore(subscribeTheme, getTheme)
   function next() {
-    const n = NEXT[theme]
-    setTheme(n)
-    setThemeState(n)
+    setTheme(NEXT[theme])
   }
   const { icon: Icon, label } = META[theme]
   return (

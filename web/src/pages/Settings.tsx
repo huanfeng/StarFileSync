@@ -1,12 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { Button } from '../components/ui/button'
 import { Card } from '../components/ui/card'
 import { Field } from '../components/ui/field'
 import { Input } from '../components/ui/input'
-import { getTheme, setTheme, type Theme } from '../lib/theme'
+import { getTheme, setTheme, subscribeTheme, type Theme } from '../lib/theme'
 import { qk, useInfo } from '../lib/queries'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -42,7 +42,7 @@ function PasswordCard() {
       setNewPw('')
       setConfirmPw('')
     } catch (x) {
-      setErr((x as Error).message)
+      setErr(x instanceof ApiError && x.status === 429 ? '尝试次数过多，请稍后再试' : (x as Error).message)
     } finally {
       setBusy(false)
     }
@@ -85,9 +85,14 @@ function NodeNameCard({ current }: { current: string | undefined }) {
   async function save(e: React.FormEvent) {
     e.preventDefault()
     setErr(null)
+    const n = name.trim()
+    // 与后端校验一致：1–64 字符，不含 @ : /
+    if (n.length === 0) return setErr('节点名称不能为空')
+    if ([...n].length > 64) return setErr('节点名称不能超过 64 个字符')
+    if (/[@:/]/.test(n)) return setErr('节点名称不能包含 @ : / 字符')
     setBusy(true)
     try {
-      await api.putSettings({ nodeName: name.trim() })
+      await api.putSettings({ nodeName: n })
       toast.success('节点名称已保存')
       await qc.invalidateQueries({ queryKey: qk.info })
     } catch (x) {
@@ -121,9 +126,8 @@ const themeOptions: { value: Theme; label: string }[] = [
 
 /** 外观：选中立即生效 */
 function AppearanceCard() {
-  const [theme, setThemeState] = useState<Theme>(getTheme)
+  const theme = useSyncExternalStore(subscribeTheme, getTheme)
   function choose(t: Theme) {
-    setThemeState(t)
     setTheme(t)
   }
   return (

@@ -42,6 +42,7 @@ export function RepoDetail() {
   )
 
   if (repos.isPending) return <p className="text-sm text-muted">加载中…</p>
+  const taskMissing = taskId !== '' && !tasks.isPending && !tasks.error && filterTask === undefined
   const loadError = repos.error ?? tasks.error ?? snaps.error
   if (!repo) {
     return (
@@ -77,7 +78,9 @@ export function RepoDetail() {
         )}
       </div>
       <ErrorBar message={loadError?.message} />
-      {!snaps.isPending && all.length === 0 ? (
+      {taskMissing ? (
+        <Card className="p-8 text-center text-sm text-muted">任务不存在或已删除</Card>
+      ) : !snaps.isPending && all.length === 0 ? (
         <Card className="p-8 text-center text-sm text-muted">暂无版本</Card>
       ) : (
         // 窄屏上下排列，宽屏左右分栏
