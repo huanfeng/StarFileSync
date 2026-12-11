@@ -26,7 +26,10 @@ type Deps struct {
 	Repos    *repomgr.Manager
 	Runner   *runner.Runner
 	Notifier *notify.Notifier // 可为 nil：测试发送接口返回 500
-	NodeName string
+	NodeName string           // 启动时的节点名（settings 中的 node_name 优先）
+	Version  string
+	DataDir  string
+	InDocker bool
 }
 
 // Server 是 HTTP API 服务。
@@ -57,6 +60,11 @@ func (s *Server) routes() {
 	pub("POST /api/setup", s.handleSetup)
 	pub("POST /api/login", s.handleLogin)
 	pub("POST /api/logout", s.handleLogout)
+
+	priv("GET /api/info", s.handleInfo)
+	priv("GET /api/settings", s.handleGetSettings)
+	priv("PUT /api/settings", s.handlePutSettings)
+	priv("POST /api/settings/password", s.handleChangePassword)
 
 	priv("GET /api/endpoints", s.listEndpoints)
 	priv("POST /api/endpoints", s.createEndpoint)

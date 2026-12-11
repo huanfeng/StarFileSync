@@ -7,6 +7,7 @@ COPY web/ ./
 RUN pnpm build
 
 FROM golang:1.26-alpine AS build
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -14,7 +15,7 @@ COPY . .
 # 用刚构建的前端替换嵌入目录内容（保留 .keep）
 RUN find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 COPY --from=web /src/web/dist/ internal/webui/dist/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wfs ./cmd/wfs
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/wfs ./cmd/wfs
 
 FROM alpine:3.21
 RUN apk add --no-cache tzdata && adduser -D -u 10001 wfs && mkdir /data && chown wfs:wfs /data

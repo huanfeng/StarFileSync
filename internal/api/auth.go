@@ -15,7 +15,8 @@ import (
 
 const (
 	cookieName     = "wfs_session"
-	sessionTTL     = 7 * 24 * time.Hour
+	sessionTTL     = 7 * 24 * time.Hour  // 不保持登录
+	rememberTTL    = 30 * 24 * time.Hour // 保持登录
 	adminHashKey   = "admin_hash"
 	maxFailures    = 5
 	lockDuration   = 30 * time.Second
@@ -38,13 +39,13 @@ func newAuthState(now func() time.Time) *authState {
 	return &authState{now: now, sessions: map[string]time.Time{}}
 }
 
-func (a *authState) newSession() (string, time.Time) {
+func (a *authState) newSession(ttl time.Duration) (string, time.Time) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		panic("api: crypto/rand: " + err.Error())
 	}
 	tok := hex.EncodeToString(b)
-	exp := a.now().Add(sessionTTL)
+	exp := a.now().Add(ttl)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for k, v := range a.sessions { // 顺带清理过期会话
@@ -54,6 +55,17 @@ func (a *authState) newSession() (string, time.Time) {
 	}
 	a.sessions[tok] = exp
 	return tok, exp
+}
+
+// dropOthers 删除除 keep 外的所有会话。
+func (a *authState) dropOthers(keep string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k := range a.sessions {
+		if k != keep {
+			delete(a.sessions, k)
+		}
+	}
 }
 
 func (a *authState) valid(tok string) bool {
@@ -113,6 +125,7 @@ func (a *authState) succeed() {
 func (s *Server) setCookie(w http.ResponseWriter, tok string, exp time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: tok, Path: "/", Expires: exp,
+		MaxAge:   int(exp.Sub(s.auth.now()).Round(time.Second) / time.Second),
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 }
@@ -173,13 +186,16 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	tok, exp := s.auth.newSession()
+	tok, exp := s.auth.newSession(sessionTTL)
 	s.setCookie(w, tok, exp)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req passwordReq
+	var req struct {
+		Password string `json:"password"`
+		Remember bool   `json:"remember"`
+	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, err)
 		return
@@ -205,7 +221,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auth.succeed()
-	tok, exp := s.auth.newSession()
+	ttl := sessionTTL
+	if req.Remember {
+		ttl = rememberTTL
+	}
+	tok, exp := s.auth.newSession(ttl)
 	s.setCookie(w, tok, exp)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

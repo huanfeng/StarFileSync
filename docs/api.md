@@ -6,7 +6,7 @@
 
 - 基础路径 `/api`，请求与响应均为 JSON（`Content-Type: application/json`），UTF-8。
 - 请求体上限 1 MiB；JSON 中出现未知字段按 400 处理；请求体后不得有多余内容。
-- **认证**：单管理员，登录后服务端下发 `wfs_session` Cookie（HttpOnly、SameSite=Strict，有效期 7 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
+- **认证**：单管理员，登录后服务端下发 `wfs_session` Cookie（HttpOnly、SameSite=Strict，默认有效期 7 天，登录时 `remember=true` 为 30 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
 - **错误格式**：`{"error": "原因"}`。状态码约定：
   - `400` 参数错误 / 校验失败；
   - `401` 未登录；
@@ -30,10 +30,22 @@
 → `200 {"ok":true}`；已设置过 → `409`；密码长度不符 → `400`。
 
 ### POST /api/login
-请求 `{"password": "…"}`。→ `200 {"ok":true}` 并下发 Cookie；密码错误或尚未 setup → `401`；连续失败 5 次后锁定 30 秒 → `429`。
+请求 `{"password": "…", "remember": false}`（`remember` 可选；true 时会话与 Cookie Max-Age 为 30 天，否则 7 天）。→ `200 {"ok":true}` 并下发 Cookie；密码错误或尚未 setup → `401`；连续失败 5 次后锁定 30 秒 → `429`。
 
 ### POST /api/logout
 → `204`。
+
+### GET /api/info
+需登录。→ `200 {"version","nodeName","dataDir","inDocker","goVersion"}`。`version` 由构建时 `-X main.version` 注入，未注入为 `dev`。
+
+### GET /api/settings
+需登录。→ `200 {"nodeName"}`。`settings` 表中的 `node_name` 优先于启动参数 `--node-name`。
+
+### PUT /api/settings
+需登录。请求 `{"nodeName": "…"}`（去首尾空白后 1–64 个字符，不能含 `@`、`:`、`/`）。→ `200 {"nodeName"}`；不合规 → `400`。立即生效于通知消息与之后新建/连接的备份库（已连接的不变），重启后保持。
+
+### POST /api/settings/password
+需登录。请求 `{"old": "…", "new": "…"}`（新密码 8–72 字节，同 setup）。→ `200 {"ok":true}`；原密码错误 `400 {"error":"原密码不正确"}`；新密码不合格 `400`；与登录共用失败锁定，连续失败过多 → `429`（带 `Retry-After`）。成功后除当前会话外的所有会话失效。
 
 ---
 

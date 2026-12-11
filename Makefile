@@ -1,5 +1,7 @@
 .PHONY: test it web build docker
 
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 test:
 	go test ./...
 
@@ -15,7 +17,7 @@ web:
 	cp -r web/dist/. internal/webui/dist/
 
 build: web
-	go build -o bin/wfs ./cmd/wfs
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/wfs ./cmd/wfs
 
 docker:
-	docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t wind-filesync:dev .
+	docker build --build-arg VERSION=$(VERSION) --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t wind-filesync:dev .

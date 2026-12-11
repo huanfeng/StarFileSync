@@ -102,7 +102,9 @@
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
-    /* 全局过渡不超过 120ms，只用于颜色/透明度 */
+    /* 全局过渡不超过 120ms，只用于颜色/透明度。
+       不能用默认的 all：Radix popper 靠 transform/top/left 定位，会从左上角飞入 */
+    transition-property: color, background-color, border-color, opacity, box-shadow;
     transition-duration: 120ms;
   }
 }

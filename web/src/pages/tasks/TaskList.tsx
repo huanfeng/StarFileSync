@@ -156,7 +156,7 @@ export function TaskList() {
                         <Pencil className="size-4" />
                       </RowAction>
                       {t.mode === 'backup' && (
-                        <RowAction label="浏览版本" onClick={() => navigate(`/browse?task=${encodeURIComponent(t.id)}`)}>
+                        <RowAction label="浏览版本" onClick={() => navigate(`/repos/${encodeURIComponent(t.targetRepoIds[0] ?? '')}?task=${encodeURIComponent(t.id)}`)}>
                           <FolderSearch className="size-4" />
                         </RowAction>
                       )}

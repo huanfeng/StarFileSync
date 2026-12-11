@@ -1,19 +1,24 @@
-import { Moon, Sun } from 'lucide-react'
-import { useState } from 'react'
-import { setTheme } from '../../lib/theme'
+import { Monitor, Moon, Sun } from 'lucide-react'
+import { useSyncExternalStore } from 'react'
+import { getTheme, setTheme, subscribeTheme, type Theme } from '../../lib/theme'
 import { Button } from '../ui/button'
 
-/** 在浅色/深色间翻转；以 <html> 上实际的 dark 类为准（初始「跟随系统」时也能正确翻转） */
+const NEXT: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' }
+const META: Record<Theme, { icon: typeof Sun; label: string }> = {
+  system: { icon: Monitor, label: '跟随系统' },
+  light: { icon: Sun, label: '浅色' },
+  dark: { icon: Moon, label: '深色' },
+}
+
+/** 在 跟随系统 → 浅色 → 深色 之间循环 */
 export function ThemeToggle({ className }: { className?: string }) {
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
-  function flip() {
-    const n = dark ? 'light' : 'dark'
-    setTheme(n)
-    setDark(n === 'dark')
+  const theme = useSyncExternalStore(subscribeTheme, getTheme)
+  function next() {
+    setTheme(NEXT[theme])
   }
-  const Icon = dark ? Sun : Moon
+  const { icon: Icon, label } = META[theme]
   return (
-    <Button variant="ghost" size="icon" className={className} aria-label="切换主题" title={dark ? '切换到浅色' : '切换到深色'} onClick={flip}>
+    <Button variant="ghost" size="icon" className={className} aria-label="切换主题" title={`主题：${label}（点击切换到${META[NEXT[theme]].label}）`} onClick={next}>
       <Icon className="size-4" />
     </Button>
   )

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../../api'
+import { useConfirm } from '../ui/confirm'
 import { navItems } from './nav'
 import { MobileDrawer } from './MobileDrawer'
 import { Sidebar } from './Sidebar'
@@ -16,6 +17,7 @@ export function AppShell() {
   const { pathname } = useLocation()
   const [ready, setReady] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const confirm = useConfirm()
 
   // 用一次受保护请求探测登录态；401 由 api.ts 统一跳转到登录页
   useEffect(() => {
@@ -23,6 +25,7 @@ export function AppShell() {
   }, [])
 
   async function logout() {
+    if (!(await confirm({ title: '确定退出登录？', confirmText: '退出' }))) return
     await api.logout()
     navigate('/login')
   }

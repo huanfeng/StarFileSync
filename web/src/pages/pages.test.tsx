@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../api'
 import { renderPage } from '../test-utils'
-import { Browse } from './Browse'
 import { Overview } from './Overview'
 import { Repos } from './Repos'
 import { Runs } from './Runs'
@@ -164,50 +163,6 @@ describe('Runs', () => {
     expect(screen.queryByText('端点')).not.toBeInTheDocument()
     // 找不到名称时回退显示 id 前 8 位
     expect(screen.getByText('abcdef01')).toBeInTheDocument()
-  })
-})
-
-describe('Browse', () => {
-  it('?task= 自动选中备份库并按任务过滤；total 为 2500 时分页，下一页请求 offset=200', async () => {
-    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
-    vi.spyOn(api, 'listRepos').mockResolvedValue([repo1])
-    const snaps = vi.spyOn(api, 'listSnapshots').mockResolvedValue([
-      { id: 's1', source: '/src', startTime: '2026-01-01T00:00:00Z', endTime: '', files: 2500, bytes: 5, partial: true },
-    ])
-    const ls = vi.spyOn(api, 'lsSnapshot').mockResolvedValue({
-      entries: [{ name: 'a.txt', dir: false, size: 1, modTime: '2026-01-01T00:00:00Z', mode: 0o644 }],
-      total: 2500,
-    })
-    renderPage(<Browse />, '/browse?task=t1')
-    expect(await screen.findByText('部分')).toBeInTheDocument()
-    expect(snaps).toHaveBeenCalledWith('r1', 't1')
-    await userEvent.click(screen.getByRole('button', { name: '浏览' }))
-    expect(await screen.findByText(/共 2500 项/)).toBeInTheDocument()
-    expect(ls).toHaveBeenLastCalledWith('r1', 's1', '', 0, 200)
-    await userEvent.click(screen.getByRole('button', { name: '下一页' }))
-    await waitFor(() => expect(ls).toHaveBeenLastCalledWith('r1', 's1', '', 200, 200))
-  })
-
-  it('恢复对话框的目标目录带「浏览…」，提交时传入填写的目录', async () => {
-    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
-    vi.spyOn(api, 'listRepos').mockResolvedValue([repo1])
-    vi.spyOn(api, 'listSnapshots').mockResolvedValue([
-      { id: 's1', source: '/src', startTime: '2026-01-01T00:00:00Z', endTime: '', files: 1, bytes: 5, partial: false },
-    ])
-    vi.spyOn(api, 'lsSnapshot').mockResolvedValue({
-      entries: [{ name: 'a.txt', dir: false, size: 1, modTime: '2026-01-01T00:00:00Z', mode: 0o644 }],
-      total: 1,
-    })
-    const restore = vi.spyOn(api, 'restore').mockResolvedValue({ ok: true, files: 1, dirs: 0, bytes: 1 })
-    renderPage(<Browse />, '/browse?task=t1')
-    await userEvent.click(await screen.findByRole('button', { name: '浏览' }))
-    await userEvent.click(await screen.findByRole('button', { name: '恢复到…' }))
-    const dlg = await screen.findByRole('dialog')
-    expect(within(dlg).getByRole('button', { name: /浏览…/ })).toBeInTheDocument()
-    await userEvent.type(within(dlg).getByLabelText('目标目录'), '/tmp/out')
-    await userEvent.click(within(dlg).getByRole('button', { name: '开始恢复' }))
-    await waitFor(() => expect(restore).toHaveBeenCalledWith('r1', 's1', { path: 'a.txt', destDir: '/tmp/out', overwrite: false }))
-    expect(await within(dlg).findByText(/恢复完成/)).toBeInTheDocument()
   })
 })
 

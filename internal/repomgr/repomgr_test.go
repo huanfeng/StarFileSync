@@ -567,3 +567,20 @@ func TestGlobalRetentionIsForever(t *testing.T) {
 	}})
 	check(e.m, "r1", true)
 }
+
+func TestSetNodeName_AffectsNewRepos(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "old-name")
+	e.m.SetNodeName("new-name")
+	if err := e.m.Create(ctx, testRepo("r1", "pw")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	rep, err := e.m.Open(ctx, "r1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer rep.Close(ctx)
+	if h := rep.ClientOptions().Hostname; h != "new-name" {
+		t.Errorf("Hostname = %q, want new-name", h)
+	}
+}
