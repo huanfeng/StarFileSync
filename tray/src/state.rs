@@ -77,9 +77,17 @@ pub fn is_failing(s: &Status) -> bool {
     s.blocked || matches!(s.last_status.as_str(), "failed" | "partial" | "blocked")
 }
 
-/// 图标状态。优先级：未连接 > 有错误 > 运行中 > 空闲。`None` 表示引擎未连接。
-pub fn icon_state(snap: Option<&Snapshot>) -> IconState {
-    let Some(snap) = snap else {
+/// 托盘眼中的引擎：连上了（带快照）、连不上、令牌不被接受。
+#[derive(Debug, Clone, Copy)]
+pub enum EngineView<'a> {
+    Connected(&'a Snapshot),
+    Disconnected,
+    Unauthorized,
+}
+
+/// 图标状态。优先级：未连接（含认证失败）> 有错误 > 运行中 > 空闲。
+pub fn icon_state(view: EngineView) -> IconState {
+    let EngineView::Connected(snap) = view else {
         return IconState::Disconnected;
     };
     let statuses = || snap.tasks.iter().filter_map(|t| snap.status_of(&t.id));
@@ -93,9 +101,11 @@ pub fn icon_state(snap: Option<&Snapshot>) -> IconState {
 }
 
 /// 悬停提示：「wind-filesync：N 个任务，R 个运行中，F 个失败」，暂停时追加「（已暂停）」。
-pub fn tooltip(snap: Option<&Snapshot>) -> String {
-    let Some(snap) = snap else {
-        return "wind-filesync：引擎未连接".to_string();
+pub fn tooltip(view: EngineView) -> String {
+    let snap = match view {
+        EngineView::Connected(s) => s,
+        EngineView::Disconnected => return "wind-filesync：引擎未连接".to_string(),
+        EngineView::Unauthorized => return "wind-filesync：认证失败（本机令牌）".to_string(),
     };
     let statuses: Vec<&Status> = snap
         .tasks
@@ -317,13 +327,16 @@ mod tests {
 
     #[test]
     fn icon_disconnected_when_no_snapshot() {
-        assert_eq!(icon_state(None), IconState::Disconnected);
+        assert_eq!(
+            icon_state(EngineView::Disconnected),
+            IconState::Disconnected
+        );
     }
 
     #[test]
     fn icon_idle_when_all_ok() {
         let s = snap(vec![status("a", "success"), status("b", "")]);
-        assert_eq!(icon_state(Some(&s)), IconState::Idle);
+        assert_eq!(icon_state(EngineView::Connected(&s)), IconState::Idle);
     }
 
     #[test]
@@ -331,7 +344,7 @@ mod tests {
         let mut r = status("b", "success");
         r.running = true;
         let s = snap(vec![status("a", "success"), r]);
-        assert_eq!(icon_state(Some(&s)), IconState::Running);
+        assert_eq!(icon_state(EngineView::Connected(&s)), IconState::Running);
     }
 
     #[test]
@@ -339,7 +352,7 @@ mod tests {
         let mut r = status("b", "success");
         r.running = true;
         let s = snap(vec![status("a", "partial"), r]);
-        assert_eq!(icon_state(Some(&s)), IconState::Error);
+        assert_eq!(icon_state(EngineView::Connected(&s)), IconState::Error);
     }
 
     #[test]
@@ -358,7 +371,7 @@ mod tests {
     fn statuses_of_unknown_tasks_are_ignored() {
         let mut s = snap(vec![status("a", "success")]);
         s.statuses.push(status("ghost", "failed"));
-        assert_eq!(icon_state(Some(&s)), IconState::Idle);
+        assert_eq!(icon_state(EngineView::Connected(&s)), IconState::Idle);
     }
 
     #[test]
@@ -367,7 +380,7 @@ mod tests {
         r.running = true;
         let s = snap(vec![status("a", "failed"), r, status("c", "success")]);
         assert_eq!(
-            tooltip(Some(&s)),
+            tooltip(EngineView::Connected(&s)),
             "wind-filesync：3 个任务，1 个运行中，1 个失败"
         );
     }
@@ -377,14 +390,29 @@ mod tests {
         let mut s = snap(vec![status("a", "success")]);
         s.paused = true;
         assert_eq!(
-            tooltip(Some(&s)),
+            tooltip(EngineView::Connected(&s)),
             "wind-filesync：1 个任务，0 个运行中，0 个失败（已暂停）"
         );
     }
 
     #[test]
     fn tooltip_disconnected() {
-        assert_eq!(tooltip(None), "wind-filesync：引擎未连接");
+        assert_eq!(
+            tooltip(EngineView::Disconnected),
+            "wind-filesync：引擎未连接"
+        );
+    }
+
+    #[test]
+    fn unauthorized_shows_auth_failure_with_disconnected_icon() {
+        assert_eq!(
+            tooltip(EngineView::Unauthorized),
+            "wind-filesync：认证失败（本机令牌）"
+        );
+        assert_eq!(
+            icon_state(EngineView::Unauthorized),
+            IconState::Disconnected
+        );
     }
 
     #[test]

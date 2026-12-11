@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::client::Client;
+use crate::client::{ApiError, Client};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8730";
 
@@ -96,8 +96,14 @@ pub fn sibling_engine() -> Option<PathBuf> {
 }
 
 /// 托盘自己拉起的引擎子进程。外部启动的引擎不会有这个值，托盘也就不会去动它。
+///
+/// 托盘异常结束（崩溃、被强杀）时引擎也要跟着结束，否则它成了孤儿，下次启动又被当成
+/// 外部引擎、再也不会被收掉：Linux 用 `PR_SET_PDEATHSIG`，Windows 用 Job Object。
 pub struct EngineProcess {
     child: Child,
+    /// 带 `KILL_ON_JOB_CLOSE` 的 Job：句柄随托盘进程关闭时，系统结束其中的引擎。
+    #[cfg(windows)]
+    _job: Option<win_job::Job>,
 }
 
 impl EngineProcess {
@@ -109,14 +115,42 @@ impl EngineProcess {
             .arg("--data-dir")
             .arg(data_dir)
             .stdin(Stdio::null());
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // 父「线程」退出时给子进程发 SIGTERM。拉起引擎的是轮询线程（或自检的主线程），
+            // 两者都活到进程结束，所以效果等同于「托盘进程没了就结束引擎」。
+            // SAFETY: pre_exec 闭包在 fork 后、exec 前运行，prctl 是 async-signal-safe 的系统调用。
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        let child = cmd.spawn()?;
+        #[cfg(windows)]
+        let _job = match win_job::Job::kill_on_close(&child) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                eprintln!(
+                    "[wfs-tray] 无法把引擎放进 Job Object（托盘异常退出时引擎可能残留）：{e}"
+                );
+                None
+            }
+        };
         Ok(Self {
-            child: cmd.spawn()?,
+            child,
+            #[cfg(windows)]
+            _job,
         })
     }
 
@@ -159,7 +193,7 @@ impl EngineProcess {
 ///
 /// 返回托盘拉起的子进程（引擎本来就在跑时为 `None`）。
 pub fn ensure_running(client: &Client, cfg: &TrayConfig) -> Result<Option<EngineProcess>, String> {
-    if client.info().is_ok() {
+    if engine_reachable(client) {
         return Ok(None);
     }
     let Some(exe) = sibling_engine() else {
@@ -171,7 +205,7 @@ pub fn ensure_running(client: &Client, cfg: &TrayConfig) -> Result<Option<Engine
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
-        if client.info().is_ok() {
+        if engine_reachable(client) {
             client.reload_token();
             return Ok(Some(proc));
         }
@@ -186,6 +220,67 @@ pub fn ensure_running(client: &Client, cfg: &TrayConfig) -> Result<Option<Engine
         exe.display()
     );
     Ok(Some(proc))
+}
+
+/// 引擎在不在：只要有 HTTP 应答就算在（401 是令牌问题，不是引擎没起来）。
+fn engine_reachable(client: &Client) -> bool {
+    !matches!(client.info(), Err(ApiError::Unreachable(_)))
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// Job 句柄；关闭（drop 或托盘进程结束）时系统结束其中所有进程。
+    pub struct Job(HANDLE);
+
+    // HANDLE 是裸指针；Job 句柄本身可跨线程使用（引擎槽在线程间传递）。
+    unsafe impl Send for Job {}
+
+    impl Job {
+        pub fn kill_on_close(child: &Child) -> std::io::Result<Self> {
+            // SAFETY: 各调用的参数都是有效句柄 / 正确大小的已初始化结构体。
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let job = Job(h);
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) == 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if AssignProcessToJobObject(h, child.as_raw_handle() as HANDLE) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: 句柄由 CreateJobObjectW 创建，只在这里关闭一次。
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

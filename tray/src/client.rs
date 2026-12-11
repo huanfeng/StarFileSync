@@ -48,6 +48,23 @@ struct RunAll {
     count: u64,
 }
 
+/// 请求失败的类别：连不上、令牌不被接受、其它（非 2xx / 响应解析失败）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    Unreachable(String),
+    Unauthorized,
+    Failed(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApiError::Unreachable(m) | ApiError::Failed(m) => f.write_str(m),
+            ApiError::Unauthorized => f.write_str("本机令牌未被引擎接受（401）"),
+        }
+    }
+}
+
 /// 引擎客户端。可 Clone 到后台线程；令牌各副本共享，任一处重读后都生效。
 #[derive(Clone)]
 pub struct Client {
@@ -66,7 +83,7 @@ impl Client {
             token_file,
             token: Arc::new(Mutex::new(token)),
             agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(3))
                 .build(),
         }
     }
@@ -103,7 +120,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<&serde_json::Value>,
-    ) -> Result<T, String> {
+    ) -> Result<T, ApiError> {
         // 错误装箱：ureq::Error 体积大（clippy::result_large_err）。
         let send = || {
             let req = self.request(method, path);
@@ -121,22 +138,25 @@ impl Client {
             other => other,
         };
         let resp = resp.map_err(|e| match *e {
+            ureq::Error::Status(401, _) => ApiError::Unauthorized,
             ureq::Error::Status(code, r) => {
                 let msg = r.into_string().unwrap_or_default();
-                format!("{method} {path} → {code} {}", msg.trim())
+                ApiError::Failed(format!("{method} {path} → {code} {}", msg.trim()))
             }
-            ureq::Error::Transport(t) => format!("{method} {path} 连接失败：{t}"),
+            ureq::Error::Transport(t) => {
+                ApiError::Unreachable(format!("{method} {path} 连接失败：{t}"))
+            }
         })?;
         resp.into_json::<T>()
-            .map_err(|e| format!("{method} {path} 响应解析失败：{e}"))
+            .map_err(|e| ApiError::Failed(format!("{method} {path} 响应解析失败：{e}")))
     }
 
-    pub fn info(&self) -> Result<Info, String> {
+    pub fn info(&self) -> Result<Info, ApiError> {
         self.call("GET", "/api/info", None)
     }
 
     /// 拉一轮快照：任务、状态、暂停。
-    pub fn snapshot(&self) -> Result<Snapshot, String> {
+    pub fn snapshot(&self) -> Result<Snapshot, ApiError> {
         let tasks: Vec<Task> = self.call("GET", "/api/tasks", None)?;
         let statuses: Vec<Status> = self.call("GET", "/api/status", None)?;
         let paused: Paused = self.call("GET", "/api/pause", None)?;
@@ -147,14 +167,14 @@ impl Client {
         })
     }
 
-    pub fn set_paused(&self, paused: bool) -> Result<bool, String> {
+    pub fn set_paused(&self, paused: bool) -> Result<bool, ApiError> {
         let body = serde_json::json!({ "paused": paused });
         let r: Paused = self.call("PUT", "/api/pause", Some(&body))?;
         Ok(r.paused)
     }
 
     /// 立即运行全部已启用任务，返回触发的任务数。
-    pub fn run_all(&self) -> Result<u64, String> {
+    pub fn run_all(&self) -> Result<u64, ApiError> {
         let r: RunAll = self.call("POST", "/api/tasks/run-all", None)?;
         Ok(r.count)
     }
@@ -222,6 +242,30 @@ mod tests {
     }
 
     #[test]
+    fn unauthorized_is_distinguished() {
+        let dir = tmp("401");
+        // 两次请求都 401（首次 + 重读令牌后的重试）：起两个一次性应答不方便，
+        // 这里用一个能应答两次的服务。
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = s.read(&mut buf).unwrap();
+                s.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            }
+        });
+        let c = Client::new(&addr, &dir);
+        assert_eq!(c.info().unwrap_err(), ApiError::Unauthorized);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn connection_failure_is_an_error() {
         let dir = tmp("refused");
         // 绑定后立刻释放，得到一个大概率无人监听的端口。
@@ -231,7 +275,7 @@ mod tests {
             .unwrap()
             .port();
         let c = Client::new(&format!("http://127.0.0.1:{port}"), &dir);
-        assert!(c.info().is_err());
+        assert!(matches!(c.info(), Err(ApiError::Unreachable(_))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

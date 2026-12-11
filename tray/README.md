@@ -24,9 +24,11 @@ cargo build --release   # 产物：tray/target/release/wfs-tray（Windows 为 wf
 配置文件是可选的，位置是 `<用户配置目录>/wind-filesync/tray.toml`（Linux 为 `~/.config/wind-filesync/tray.toml`，Windows 为 `%AppData%\wind-filesync\tray.toml`）。可以用环境变量 `WFS_TRAY_CONFIG` 指定其他路径。
 
 ```toml
-url = "http://127.0.0.1:8730"                 # 引擎地址，默认值即此
+url = "http://127.0.0.1:8730"                 # 引擎地址，默认值即此；主机请写 127.0.0.1
 data_dir = "/home/me/.config/wind-filesync"   # 引擎数据目录，默认与引擎的默认值相同
 ```
+
+`url` 的主机请写 `127.0.0.1`，不要写 `localhost` 或局域网地址。原因有两个：本机令牌只接受来自回环地址的请求；托盘拉起引擎时固定监听 `127.0.0.1:<端口>`。
 
 配置文件格式有误时，托盘改用默认值，并弹出一条通知说明原因。
 
@@ -34,7 +36,9 @@ data_dir = "/home/me/.config/wind-filesync"   # 引擎数据目录，默认与�
 
 - 托盘读取 `<data_dir>/local-token`，用 `Authorization: Bearer <令牌>` 访问引擎。令牌由引擎生成，只接受来自本机回环地址的请求，不需要配置密码。
 - 启动时如果连不上引擎，而托盘可执行文件旁边有 `wfs`（或 `wfs.exe`），托盘会以 `--listen 127.0.0.1:<url 中的端口> --data-dir <data_dir>` 把它拉起来，并在 10 秒内重试连接。引擎第一次启动时才生成令牌，所以连上后托盘会重新读一次令牌。
-- 退出托盘时，只结束由它拉起的引擎：Unix 上先发 SIGTERM，5 秒后仍未退出再强制结束；Windows 上直接结束。外部启动的引擎不受影响。
+- 退出托盘时，只结束由它拉起的引擎，外部启动的引擎不受影响。Unix 上先发 SIGTERM，5 秒后仍未退出再强制结束。Windows 上会直接结束引擎进程，引擎没有机会优雅关闭，正在进行的运行会被中断。
+- 托盘异常结束（崩溃或被强杀）时，它拉起的引擎也会随之结束，不会留下孤儿进程。Linux 上靠 `PR_SET_PDEATHSIG` 发 SIGTERM；Windows 上引擎放在带 `KILL_ON_JOB_CLOSE` 的 Job Object 里。macOS 不支持常驻模式，不涉及这一条。
+- 令牌不被引擎接受（401）时，悬停提示显示「wind-filesync：认证失败（本机令牌）」，图标显示为未连接。
 - 托盘只允许运行一个实例。再次启动时，已运行的实例会打开面板。
 
 ## 自检

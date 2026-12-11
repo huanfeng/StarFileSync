@@ -12,15 +12,16 @@ mod icon;
 mod panel;
 mod state;
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windui::prelude::*;
 
-use crate::client::Client;
+use crate::client::{ApiError, Client};
 use crate::engine::{EngineProcess, TrayConfig};
 use crate::panel::PanelView;
-use crate::state::{FailureTracker, IconState, Snapshot};
+use crate::state::{EngineView, FailureTracker, IconState, Snapshot};
 
 const APP_ID: &str = "wind-filesync-tray";
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -31,10 +32,18 @@ const DISCONNECT_AFTER: u32 = 2;
 enum Msg {
     Snapshot(Snapshot),
     Disconnected,
+    Unauthorized,
     Notice { title: String, body: String },
 }
 
-type EngineSlot = Arc<Mutex<Option<EngineProcess>>>;
+/// 托盘拉起的引擎子进程，以及「正在关闭」标志（置位后不再拉起新的）。
+#[derive(Default)]
+struct EngineSlot {
+    proc: Option<EngineProcess>,
+    closing: bool,
+}
+
+type SharedSlot = Arc<Mutex<EngineSlot>>;
 
 fn main() {
     if std::env::var("WFS_TRAY_SELFTEST").as_deref() == Ok("1") {
@@ -47,18 +56,31 @@ fn main() {
 
     let (cfg, cfg_error) = load_config_or_default();
     let client = Client::new(&cfg.url, &cfg.data_dir);
-    let engine: EngineSlot = Arc::default();
+    let engine: SharedSlot = Arc::default();
 
-    let started = run_tray(cfg, client, engine.clone(), cfg_error);
+    // panic 也要走到下面的收尾：否则拉起的引擎成了孤儿。（进程被强杀、或 panic 在 FFI
+    // 边界处直接 abort 时，由 Linux 的 PDEATHSIG / Windows 的 Job Object 兜底。）
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        run_tray(cfg, client, engine.clone(), cfg_error)
+    }));
 
+    // 先挂「正在关闭」再取子进程：此后轮询线程不会再拉起新的引擎。
     // 只结束自己拉起的引擎；外部启动的引擎不在槽里。
-    let proc = engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let proc = {
+        let mut slot = engine.lock().unwrap_or_else(|e| e.into_inner());
+        slot.closing = true;
+        slot.proc.take()
+    };
     if let Some(p) = proc {
         p.stop();
     }
-    if !started {
-        eprintln!("[wfs-tray] 托盘没能启动（没有可用的图形会话，或当前平台不支持常驻模式）");
-        std::process::exit(1);
+    match result {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("[wfs-tray] 托盘没能启动（没有可用的图形会话，或当前平台不支持常驻模式）");
+            std::process::exit(1);
+        }
+        Err(_) => std::process::exit(101),
     }
 }
 
@@ -78,7 +100,7 @@ fn load_config_or_default() -> (TrayConfig, Option<String>) {
 fn run_tray(
     cfg: TrayConfig,
     client: Client,
-    engine: EngineSlot,
+    engine: SharedSlot,
     cfg_error: Option<String>,
 ) -> bool {
     let url = cfg.url.clone();
@@ -101,7 +123,7 @@ fn run_tray(
             if paused.get() != s.paused {
                 paused.set(s.paused);
             }
-            ui.show(Some(&s));
+            ui.show(EngineView::Connected(&s));
             let failures = ui.tracker.update(&s);
             if notify_on.get() {
                 for f in failures {
@@ -110,7 +132,8 @@ fn run_tray(
                 }
             }
         }
-        Msg::Disconnected => ui.show(None),
+        Msg::Disconnected => ui.show(EngineView::Disconnected),
+        Msg::Unauthorized => ui.show(EngineView::Unauthorized),
         Msg::Notice { title, body } => ui.handle.notify(title, body),
     });
 
@@ -163,7 +186,7 @@ fn build_tray(
                 std::thread::spawn(move || {
                     let (title, body) = match c.run_all() {
                         Ok(n) => ("立即运行全部", format!("已触发 {n} 个任务")),
-                        Err(e) => ("立即运行全部失败", e),
+                        Err(e) => ("立即运行全部失败", e.to_string()),
                     };
                     let _ = tx.send(Msg::Notice {
                         title: title.into(),
@@ -181,7 +204,7 @@ fn build_tray(
                         let what = if next { "暂停" } else { "恢复" };
                         let _ = tx.send(Msg::Notice {
                             title: format!("{what}失败"),
-                            body: e,
+                            body: e.to_string(),
                         });
                     }
                 });
@@ -204,20 +227,23 @@ struct UiState {
 }
 
 impl UiState {
-    fn show(&mut self, snap: Option<&Snapshot>) {
-        let icon = state::icon_state(snap);
+    fn show(&mut self, view: EngineView) {
+        let icon = state::icon_state(view);
         if icon != self.icon {
             self.icon = icon;
             self.handle
                 .set_icon_rgba(icon::SIZE, icon::SIZE, &icon::rgba(icon));
         }
-        let tip = state::tooltip(snap);
+        let tip = state::tooltip(view);
         if tip != self.tooltip {
             self.handle.set_tooltip(tip.clone());
             self.view.header.set(tip.clone());
             self.tooltip = tip;
         }
-        let rows = snap.map(state::panel_rows).unwrap_or_default();
+        let rows = match view {
+            EngineView::Connected(s) => state::panel_rows(s),
+            _ => Vec::new(),
+        };
         if self.view.rows.with(|r| *r != rows) {
             self.view.rows.set(rows);
         }
@@ -225,12 +251,16 @@ impl UiState {
 }
 
 /// 后台轮询：先确保引擎可连（必要时拉起），然后每 3 秒拉一轮快照。
-fn poll_loop(client: Client, cfg: TrayConfig, engine: EngineSlot, tx: Sender<Msg>) {
+fn poll_loop(client: Client, cfg: TrayConfig, engine: SharedSlot, tx: Sender<Msg>) {
     {
-        // 拉起期间持锁：此时退出的话，主线程会等拉起结束再把子进程收掉，不留孤儿。
+        // 拉起期间持锁：此时退出的话，主线程会等拉起结束再把子进程收掉；
+        // 主线程已先挂上「正在关闭」的话，这里就不再拉起。
         let mut slot = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closing {
+            return;
+        }
         match engine::ensure_running(&client, &cfg) {
-            Ok(p) => *slot = p,
+            Ok(p) => slot.proc = p,
             Err(e) => eprintln!("[wfs-tray] {e}"),
         }
     }
@@ -244,9 +274,12 @@ fn poll_loop(client: Client, cfg: TrayConfig, engine: EngineSlot, tx: Sender<Msg
             Err(e) => {
                 failures += 1;
                 if failures == DISCONNECT_AFTER {
-                    eprintln!("[wfs-tray] 引擎未连接：{e}");
+                    eprintln!("[wfs-tray] 连接引擎失败：{e}");
                 }
-                (failures >= DISCONNECT_AFTER).then_some(Msg::Disconnected)
+                (failures >= DISCONNECT_AFTER).then_some(match e {
+                    ApiError::Unauthorized => Msg::Unauthorized,
+                    _ => Msg::Disconnected,
+                })
             }
         };
         if let Some(m) = msg {
@@ -300,8 +333,9 @@ fn selftest() -> i32 {
     }
     let code = match client.snapshot() {
         Ok(s) => {
-            println!("提示：{}", state::tooltip(Some(&s)));
-            println!("图标：{:?}", state::icon_state(Some(&s)));
+            let view = EngineView::Connected(&s);
+            println!("提示：{}", state::tooltip(view));
+            println!("图标：{:?}", state::icon_state(view));
             println!("暂停：{}", s.paused);
             for r in state::panel_rows(&s) {
                 println!(
@@ -320,8 +354,12 @@ fn selftest() -> i32 {
         }
         Err(e) => {
             println!("状态：{e}");
-            println!("提示：{}", state::tooltip(None));
-            println!("图标：{:?}", state::icon_state(None));
+            let view = match e {
+                ApiError::Unauthorized => EngineView::Unauthorized,
+                _ => EngineView::Disconnected,
+            };
+            println!("提示：{}", state::tooltip(view));
+            println!("图标：{:?}", state::icon_state(view));
             1
         }
     };
