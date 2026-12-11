@@ -1,4 +1,4 @@
-.PHONY: test it web build docker
+.PHONY: test it web build docker tray
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -21,3 +21,9 @@ build: web
 
 docker:
 	docker build --build-arg VERSION=$(VERSION) --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t wind-filesync:dev .
+
+# 桌面托盘（需要 Rust 工具链）；产物 bin/wfs-tray，与 bin/wfs 放同一目录即可
+tray:
+	cd tray && cargo build --release
+	mkdir -p bin
+	cp tray/target/release/wfs-tray bin/wfs-tray
