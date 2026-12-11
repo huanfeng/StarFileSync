@@ -112,6 +112,35 @@ describe('Overview pause', () => {
   })
 })
 
+describe('Overview pause busy', () => {
+  it('「全部运行」请求未完成前按钮禁用，不会重复调用', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([])
+    vi.spyOn(api, 'getPause').mockResolvedValue({ paused: false })
+    let done!: (v: { ok: boolean; count: number }) => void
+    const runAll = vi.spyOn(api, 'runAll').mockReturnValue(new Promise((r) => (done = r)))
+    renderPage(<Overview />)
+    const btn = await screen.findByRole('button', { name: /全部运行/ })
+    await userEvent.click(btn)
+    expect(btn).toBeDisabled()
+    expect(screen.getByRole('button', { name: /暂停自动运行/ })).toBeDisabled()
+    await userEvent.click(btn)
+    expect(runAll).toHaveBeenCalledTimes(1)
+    await act(async () => done({ ok: true, count: 1 }))
+    await waitFor(() => expect(btn).toBeEnabled())
+  })
+
+  it('runAll 失败时 toast.error', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([])
+    vi.spyOn(api, 'getPause').mockResolvedValue({ paused: false })
+    vi.spyOn(api, 'runAll').mockRejectedValue(new Error('boom'))
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: /全部运行/ }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('boom')))
+  })
+})
+
 describe('Overview blocked', () => {
   const blockedStatus = {
     taskId: 't1', running: false, pending: false, nextRun: null, progress: null,

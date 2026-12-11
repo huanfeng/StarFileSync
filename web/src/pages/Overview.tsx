@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Archive, FolderSearch, Pause, Play, PlayCircle, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -29,6 +30,7 @@ export function Overview() {
   const status = useStatus()
   const pause = usePause()
   const paused = pause.data?.paused ?? false
+  const [busy, setBusy] = useState(false)
 
   const refreshStatus = () => qc.invalidateQueries({ queryKey: qk.status })
 
@@ -42,21 +44,29 @@ export function Overview() {
   }
 
   async function togglePause(next: boolean) {
+    if (busy) return
+    setBusy(true)
     try {
       await api.setPause(next)
       await qc.invalidateQueries({ queryKey: qk.pause })
     } catch (e) {
       toast.error(`无法${next ? '暂停' : '恢复'}自动运行：${(e as Error).message}`)
+    } finally {
+      setBusy(false)
     }
   }
 
   async function runAll() {
+    if (busy) return
+    setBusy(true)
     try {
       const r = await api.runAll()
       toast.success(`已触发 ${r.count} 个任务`)
       await refreshStatus()
     } catch (e) {
       toast.error(`无法运行全部任务：${(e as Error).message}`)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -89,19 +99,19 @@ export function Overview() {
           className="flex items-center justify-between gap-3 rounded-sm bg-warning-soft px-3 py-2 text-sm text-warning"
         >
           <span>所有任务已暂停（定时与文件监听不会触发）</span>
-          <Button size="sm" onClick={() => togglePause(false)}>
+          <Button size="sm" disabled={busy} onClick={() => togglePause(false)}>
             恢复
           </Button>
         </div>
       )}
       {list.length > 0 && (
         <div className="flex justify-end gap-2">
-          <Button onClick={runAll}>
+          <Button disabled={busy} onClick={runAll}>
             <PlayCircle className="size-4" />
             全部运行
           </Button>
           {!paused && (
-            <Button onClick={() => togglePause(true)}>
+            <Button disabled={busy} onClick={() => togglePause(true)}>
               <Pause className="size-4" />
               暂停自动运行
             </Button>
