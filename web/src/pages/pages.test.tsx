@@ -32,7 +32,7 @@ const task = {
   enabled: true,
 }
 
-const idle = { blocked: false, blockedMessage: '', watchDegraded: false, mirrorProgress: null }
+const idle = { blocked: false, blockedMessage: '', lastMessage: '', watchDegraded: false, mirrorProgress: null }
 
 describe('Overview', () => {
   it('没有任务时显示空状态，「新建任务」指向 /tasks/new', async () => {
@@ -69,6 +69,46 @@ describe('Overview', () => {
       await vi.advanceTimersByTimeAsync(2100)
     })
     expect(status.mock.calls.length).toBeGreaterThan(n)
+  })
+})
+
+describe('Overview pause', () => {
+  function setup(paused: boolean) {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([])
+    const getPause = vi.spyOn(api, 'getPause').mockResolvedValue({ paused })
+    renderPage(<Overview />)
+    return getPause
+  }
+
+  it('未暂停时没有横幅，显示「暂停自动运行」', async () => {
+    setup(false)
+    expect(await screen.findByRole('button', { name: /暂停自动运行/ })).toBeInTheDocument()
+    expect(screen.queryByText(/所有任务已暂停/)).not.toBeInTheDocument()
+  })
+
+  it('点击「暂停自动运行」调用 setPause(true)', async () => {
+    const getPause = setup(false)
+    const setPause = vi.spyOn(api, 'setPause').mockResolvedValue({ paused: true })
+    await userEvent.click(await screen.findByRole('button', { name: /暂停自动运行/ }))
+    expect(setPause).toHaveBeenCalledWith(true)
+    await waitFor(() => expect(getPause.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it('暂停时显示横幅，点击「恢复」调用 setPause(false)', async () => {
+    setup(true)
+    expect(await screen.findByText(/所有任务已暂停（定时与文件监听不会触发）/)).toBeInTheDocument()
+    const setPause = vi.spyOn(api, 'setPause').mockResolvedValue({ paused: false })
+    await userEvent.click(screen.getByRole('button', { name: '恢复' }))
+    expect(setPause).toHaveBeenCalledWith(false)
+  })
+
+  it('「全部运行」调用 runAll 并 toast 数量', async () => {
+    setup(false)
+    const runAll = vi.spyOn(api, 'runAll').mockResolvedValue({ ok: true, count: 3 })
+    await userEvent.click(await screen.findByRole('button', { name: /全部运行/ }))
+    expect(runAll).toHaveBeenCalled()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已触发 3 个任务'))
   })
 })
 

@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Archive, FolderSearch, Play, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
+import { Archive, FolderSearch, Pause, Play, PlayCircle, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, type Task, type TaskStatus } from '../api'
@@ -9,7 +9,7 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card } from '../components/ui/card'
 import { useConfirm } from '../components/ui/confirm'
-import { qk, useStatus, useTasks } from '../lib/queries'
+import { qk, usePause, useStatus, useTasks } from '../lib/queries'
 
 function NewTaskButton() {
   return (
@@ -27,6 +27,8 @@ export function Overview() {
   const confirm = useConfirm()
   const tasks = useTasks()
   const status = useStatus()
+  const pause = usePause()
+  const paused = pause.data?.paused ?? false
 
   const refreshStatus = () => qc.invalidateQueries({ queryKey: qk.status })
 
@@ -36,6 +38,25 @@ export function Overview() {
       await refreshStatus()
     } catch (e) {
       toast.error(`无法运行「${t.name}」：${(e as Error).message}`)
+    }
+  }
+
+  async function togglePause(next: boolean) {
+    try {
+      await api.setPause(next)
+      await qc.invalidateQueries({ queryKey: qk.pause })
+    } catch (e) {
+      toast.error(`无法${next ? '暂停' : '恢复'}自动运行：${(e as Error).message}`)
+    }
+  }
+
+  async function runAll() {
+    try {
+      const r = await api.runAll()
+      toast.success(`已触发 ${r.count} 个任务`)
+      await refreshStatus()
+    } catch (e) {
+      toast.error(`无法运行全部任务：${(e as Error).message}`)
     }
   }
 
@@ -62,8 +83,29 @@ export function Overview() {
 
   return (
     <div className="flex flex-col gap-4">
+      {paused && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-sm bg-warning-soft px-3 py-2 text-sm text-warning"
+        >
+          <span>所有任务已暂停（定时与文件监听不会触发）</span>
+          <Button size="sm" onClick={() => togglePause(false)}>
+            恢复
+          </Button>
+        </div>
+      )}
       {list.length > 0 && (
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          <Button onClick={runAll}>
+            <PlayCircle className="size-4" />
+            全部运行
+          </Button>
+          {!paused && (
+            <Button onClick={() => togglePause(true)}>
+              <Pause className="size-4" />
+              暂停自动运行
+            </Button>
+          )}
           <NewTaskButton />
         </div>
       )}

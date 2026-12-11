@@ -7,6 +7,7 @@ export const qk = {
   repos: ['repos'] as const,
   tasks: ['tasks'] as const,
   status: ['status'] as const,
+  pause: ['pause'] as const,
   runs: (limit: number, offset: number) => ['runs', limit, offset] as const,
   runsAll: ['runs'] as const,
   notifyChannels: ['notifyChannels'] as const,
@@ -28,6 +29,11 @@ export function useTasks() {
 /** 任务运行状态，每 2 秒轮询 */
 export function useStatus() {
   return useQuery({ queryKey: qk.status, queryFn: api.status, refetchInterval: 2000 })
+}
+
+/** 全局暂停自动运行状态；托盘可能改它，所以也轮询 */
+export function usePause() {
+  return useQuery({ queryKey: qk.pause, queryFn: api.getPause, refetchInterval: 5000 })
 }
 
 export function useRuns(limit: number, offset: number) {
