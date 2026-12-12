@@ -1241,7 +1241,7 @@ func TestRunner_MirrorRecordsPerFileErrors(t *testing.T) {
 	msg := "镜像失败：3001 个错误，例如 bad/u0001.dat: permission denied"
 	r.mirrorExec = func(context.Context, store.Task, store.MirrorTarget, bool, int64, func(mirror.Progress)) mirror.Result {
 		return mirror.Result{Status: mirror.StatusFailed, ErrorCount: 3001, FailedPaths: []string{"bad/u0001.dat", "bad/u0002.dat"},
-			Message: msg, Err: errors.New("镜像失败: failed to set directory modtime")}
+			Message: msg, Err: errors.New("镜像失败：failed to set directory modtime")}
 	}
 	r.Start(rctx)
 	r.Trigger("m1")

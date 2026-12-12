@@ -227,7 +227,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 		if opt.SkipGuard && opt.ApprovedDeletes > 0 && fserrors.IsFatalError(err) && total.Deletes >= maxDelete {
 			err = fmt.Errorf("实际删除超过已确认的数量（已确认 %d 个，上限 %d 个），已中止: %w", opt.ApprovedDeletes, maxDelete, err)
 		}
-		r := errResult(ctx, fmt.Errorf("镜像失败: %w", err))
+		r := errResult(ctx, fmt.Errorf("镜像失败：%w", err))
 		if r.Status == StatusFailed {
 			// 只取最后一次尝试：每次尝试都会重新比对全部文件，仍未解决的错误必然在最后一次里重现；
 			// 早先尝试中出错、后来重试成功的文件不算失败。

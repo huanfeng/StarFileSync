@@ -297,7 +297,7 @@
 
 `repoId` 是目标 ID：`targetKind=repo` 时为仓库 ID，`endpoint` 时为端点 ID。
 
-`errorCount` 与 `failedPaths`（最多 200 条）：备份为 kopia 统计的出错条目；镜像失败时为最后一次 sync 尝试中 rclone 统计的错误数与出错路径（相对源/目标根），`message` 以首个逐文件错误开头（`镜像失败：N 个错误，例如 <路径>: <错误>`）。没有逐文件错误可记录时（如目标不可访问），镜像的 `errorCount` 为 1，`failedPaths` 为空。
+`errorCount` 与 `failedPaths`（最多 200 条）：备份为 kopia 统计的出错条目；镜像失败时为最后一次 sync 尝试中 rclone 统计的错误数与出错路径（相对源/目标根），`message` 以首个逐文件错误开头（`镜像失败：N 个错误，例如 <路径>: <错误>`）。没有逐文件错误可记录时（如目标不可访问），`message` 为 `镜像失败：<rclone 的最终错误>`，镜像的 `errorCount` 为 1，`failedPaths` 为空。
 
 ---
 

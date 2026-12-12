@@ -166,7 +166,7 @@ func TestMirror_FailureWithoutCapturedErrors(t *testing.T) {
 	if res.Status != StatusFailed || res.ErrorCount != 1 || len(res.FailedPaths) != 0 {
 		t.Fatalf("res = %+v", res)
 	}
-	if !strings.Contains(res.Message, "{Operation Failed}") {
+	if res.Message != "镜像失败：{Operation Failed}" {
 		t.Errorf("message = %q", res.Message)
 	}
 }
