@@ -250,6 +250,7 @@ export const api = {
   deleteTask: (id: string) => request<void>('DELETE', `/api/tasks/${id}`),
   runTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/run`),
   confirmTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/confirm`),
+  cancelTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/cancel`),
 
   listNotifyChannels: () => request<NotifyChannel[]>('GET', '/api/notify/channels'),
   createNotifyChannel: (c: NotifyChannelInput) => request<NotifyChannel>('POST', '/api/notify/channels', c),

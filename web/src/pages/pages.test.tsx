@@ -186,6 +186,73 @@ describe('Overview blocked', () => {
   })
 })
 
+describe('Overview stop', () => {
+  const runningStatus = {
+    taskId: 't1', running: true, pending: false, nextRun: null, progress: null,
+    lastStatus: '', lastFinished: null, ...idle,
+  }
+  it('空闲时不显示「停止」', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([{ ...runningStatus, running: false }])
+    renderPage(<Overview />)
+    expect(await screen.findByRole('button', { name: '立即运行' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument()
+  })
+  it('运行中点「停止」先确认，确认后调用 cancelTask 并提示', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    const cancelTask = vi.spyOn(api, 'cancelTask').mockResolvedValue({ ok: true })
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '停止' }))
+    const dlg = await screen.findByRole('dialog')
+    expect(dlg).toHaveTextContent('确定停止「文档备份」的本次运行？')
+    expect(dlg).toHaveTextContent('已传输的内容会保留，下次运行会继续')
+    expect(cancelTask).not.toHaveBeenCalled()
+    await userEvent.click(within(dlg).getByRole('button', { name: '停止' }))
+    await waitFor(() => expect(cancelTask).toHaveBeenCalledWith('t1'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已请求停止'))
+  })
+  it('镜像任务的说明提到已复制的文件留在目标中', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([{ ...task, mode: 'mirror' as const }])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '停止' }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('已复制到目标的文件会保留')
+  })
+  it('取消对话框不调用 cancelTask', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    const cancelTask = vi.spyOn(api, 'cancelTask').mockResolvedValue({ ok: true })
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '停止' }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '取消' }))
+    expect(cancelTask).not.toHaveBeenCalled()
+  })
+  it('请求未完成前「停止」禁用', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    let done!: (v: { ok: boolean }) => void
+    const cancelTask = vi.spyOn(api, 'cancelTask').mockReturnValue(new Promise((r) => (done = r)))
+    renderPage(<Overview />)
+    const btn = await screen.findByRole('button', { name: '停止' })
+    await userEvent.click(btn)
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '停止' }))
+    await waitFor(() => expect(btn).toBeDisabled())
+    expect(cancelTask).toHaveBeenCalledTimes(1)
+    await act(async () => done({ ok: true }))
+    await waitFor(() => expect(btn).toBeEnabled())
+  })
+  it('cancelTask 返回 409 时用 toast 显示后端原因', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    vi.spyOn(api, 'cancelTask').mockRejectedValue(new ApiError(409, '任务当前没有运行'))
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '停止' }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '停止' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('任务当前没有运行')))
+  })
+})
+
 const run = {
   id: 1,
   taskId: 't1',

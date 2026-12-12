@@ -1224,3 +1224,82 @@ func TestAPI_ProbeMissingDirNote(t *testing.T) {
 		t.Fatalf("probe existing = %+v", got)
 	}
 }
+
+// POST /api/tasks/{id}/cancel 停止当前运行：运行记录为 canceled「已取消」；没有运行时 409，任务不存在 404，需登录。
+func TestAPI_CancelRun(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "f.txt"), []byte("x"), 0o644)
+	var tk testTask
+	e.call("POST", "/api/tasks", mirrorTask("m", src, mt(ep, "out")), 201, &tk)
+
+	e.call("POST", "/api/tasks/nope/cancel", nil, 404, nil)
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/cancel", nil, 409, &errBody)
+	if errBody.Error != "任务当前没有运行" {
+		t.Fatalf("409 body = %q", errBody.Error)
+	}
+
+	// 目标换成永不应答的 webdav：运行会一直挂起，直到被取消。
+	done := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-done }))
+	t.Cleanup(func() { close(done); hang.Close() })
+	if err := e.st.PutEndpoint(context.Background(), endpoint.Endpoint{ID: ep, Name: "dead", Kind: endpoint.KindWebDAV,
+		Path: "x", Params: map[string]string{"url": hang.URL, "user": "u"}, Secrets: map[string]string{"pass": "p"}}); err != nil {
+		t.Fatal(err)
+	}
+	type st struct {
+		TaskID     string `json:"taskId"`
+		Running    bool   `json:"running"`
+		LastStatus string `json:"lastStatus"`
+	}
+	statusOf := func() st {
+		var ss []st
+		e.call("GET", "/api/status", nil, 200, &ss)
+		for _, s := range ss {
+			if s.TaskID == tk.ID {
+				return s
+			}
+		}
+		return st{}
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/run", nil, 202, nil)
+	deadline := time.Now().Add(30 * time.Second)
+	for !statusOf().Running {
+		if time.Now().After(deadline) {
+			t.Fatal("task did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var ok struct {
+		OK bool `json:"ok"`
+	}
+	e.call("POST", "/api/tasks/"+tk.ID+"/cancel", nil, 202, &ok)
+	if !ok.OK {
+		t.Fatal("cancel body ok = false")
+	}
+	for s := statusOf(); s.Running || s.LastStatus == ""; s = statusOf() {
+		if time.Now().After(deadline) {
+			t.Fatalf("run was not canceled: %+v", s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s := statusOf(); s.LastStatus != "canceled" {
+		t.Fatalf("lastStatus = %q, want canceled", s.LastStatus)
+	}
+	var runs []struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	e.call("GET", "/api/runs?task="+tk.ID, nil, 200, &runs)
+	if len(runs) != 1 || runs[0].Status != "canceled" || runs[0].Message != "已取消" {
+		t.Fatalf("runs = %+v", runs)
+	}
+
+	e.call("POST", "/api/logout", nil, 204, nil)
+	e.call("POST", "/api/tasks/"+tk.ID+"/cancel", nil, 401, nil)
+}

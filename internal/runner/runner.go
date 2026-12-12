@@ -147,6 +147,8 @@ type taskState struct {
 	trigger chan struct{} // 容量 1：触发合并
 	cancel  context.CancelFunc
 	started bool // worker 已启动
+	// runCancel 取消当前这一次运行（不影响 worker）；没有运行时为 nil。见 CancelRun。
+	runCancel context.CancelFunc
 
 	enabled bool
 	spec    schedule.Spec
@@ -691,8 +693,34 @@ func (r *Runner) worker(ctx context.Context, id string, ts *taskState) {
 		if ctx.Err() != nil {
 			return
 		}
-		r.runTask(ctx, id, ts)
+		runCtx, cancel := context.WithCancel(ctx)
+		r.mu.Lock()
+		ts.runCancel = cancel
+		r.mu.Unlock()
+		r.runTask(runCtx, id, ts)
+		r.mu.Lock()
+		ts.runCancel = nil
+		r.mu.Unlock()
+		cancel()
 	}
+}
+
+// CancelRun 取消任务当前的这一次运行（worker 保留，之后的触发照常运行），同时丢弃运行中合并的
+// 待运行触发，免得取消后立即又开始一次。被打断的目标记为 canceled，剩余目标不再开始。
+// 任务当前没有运行时返回 false。
+func (r *Runner) CancelRun(taskID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ts := r.tasks[taskID]
+	if ts == nil || ts.runCancel == nil {
+		return false
+	}
+	select {
+	case <-ts.trigger:
+	default:
+	}
+	ts.runCancel()
+	return true
 }
 
 // target 是一次运行中的单个目标。
@@ -801,6 +829,9 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 		r.execMirror(ctx, t, tg, skipGuard, approved, ts, &run)
 	} else {
 		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
+	}
+	if run.Status == backup.StatusCanceled {
+		run.Message = "已取消" // 取消（用户停止或关闭）的错误文本只是 context canceled，对用户无信息量
 	}
 
 	fin := time.Now()

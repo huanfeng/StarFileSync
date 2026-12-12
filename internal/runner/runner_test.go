@@ -1280,3 +1280,76 @@ func TestRunner_PrunesOldRuns(t *testing.T) {
 		t.Errorf("runs = %d, want 3", n)
 	}
 }
+
+// CancelRun 只取消当前这次运行：记录为 canceled/「已取消」，丢弃合并的待运行触发，worker 继续可用。
+func TestRunner_CancelRunBackup(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1", "r2"}, Enabled: true})
+	started := make(chan struct{}, 10)
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, _ store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		if calls.Add(1) > 1 {
+			return backup.Result{Status: backup.StatusSuccess}
+		}
+		started <- struct{}{}
+		<-ctx.Done()
+		return backup.Result{Status: backup.StatusCanceled, Err: ctx.Err()}
+	})
+	r.Start(rctx)
+	if r.CancelRun("t1") {
+		t.Error("CancelRun on idle task = true, want false")
+	}
+	if r.CancelRun("nope") {
+		t.Error("CancelRun on unknown task = true, want false")
+	}
+	r.Trigger("t1")
+	<-started
+	r.Trigger("t1") // 合并为一次待运行
+	if s, _ := statusOf(r, "t1"); !s.Pending {
+		t.Fatalf("status = %+v, want pending", s)
+	}
+	if !r.CancelRun("t1") {
+		t.Fatal("CancelRun while running = false, want true")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	time.Sleep(50 * time.Millisecond) // 待运行触发若未丢弃，这里会开始新一次运行
+	runs := runsOf(t, st, "t1")
+	if len(runs) != 1 || runs[0].Status != backup.StatusCanceled || runs[0].Message != "已取消" {
+		t.Fatalf("runs = %+v, want one canceled 已取消 (r2 not started, pending dropped)", runs)
+	}
+	if s, _ := statusOf(r, "t1"); s.Pending || s.LastStatus != backup.StatusCanceled || calls.Load() != 1 {
+		t.Errorf("status = %+v calls = %d", s, calls.Load())
+	}
+
+	// worker 仍在：再次触发照常运行。
+	r.Trigger("t1")
+	waitFor(t, "next run (r1 + r2)", func() bool { return finishedRuns(t, st, "t1") == 3 })
+}
+
+func TestRunner_CancelRunMirror(t *testing.T) {
+	st := openStore(t)
+	putEndpoint(t, st, "e1", "盘一")
+	putEndpoint(t, st, "e2", "盘二")
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true,
+		MirrorTargets: []store.MirrorTarget{{EndpointID: "e1"}, {EndpointID: "e2"}}})
+	started := make(chan struct{}, 10)
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(ctx context.Context, _ store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		calls.Add(1)
+		started <- struct{}{}
+		<-ctx.Done()
+		return mirror.Result{Status: mirror.StatusCanceled, Message: "已取消", Err: ctx.Err()}
+	}
+	r.Start(rctx)
+	r.Trigger("m1")
+	<-started
+	if !r.CancelRun("m1") {
+		t.Fatal("CancelRun = false")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "m1"); return !s.Running && s.LastStatus != "" })
+	runs := runsOf(t, st, "m1")
+	if len(runs) != 1 || runs[0].Status != mirror.StatusCanceled || runs[0].Message != "已取消" || calls.Load() != 1 {
+		t.Fatalf("runs = %+v calls = %d, want one canceled (e2 not started)", runs, calls.Load())
+	}
+}

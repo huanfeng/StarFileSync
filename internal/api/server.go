@@ -96,6 +96,7 @@ func (s *Server) routes() {
 	priv("DELETE /api/tasks/{id}", s.deleteTask)
 	priv("POST /api/tasks/{id}/run", s.runTask)
 	priv("POST /api/tasks/{id}/confirm", s.confirmTask)
+	priv("POST /api/tasks/{id}/cancel", s.cancelTask)
 
 	priv("POST /api/tasks/run-all", s.runAllTasks)
 
