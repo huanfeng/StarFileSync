@@ -1450,3 +1450,18 @@ func TestRunner_CancelRunDropsPendingConfirm(t *testing.T) {
 		t.Errorf("skips = %v, want run 3 not skipping the guard", skips)
 	}
 }
+
+// 只有 ctx 被取消（停止或关闭）时才把消息统一为「已取消」；执行器自行返回的 canceled 保留原消息。
+func TestRunner_CanceledMessageKeptWithoutCtxCancel(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		return backup.Result{Status: backup.StatusCanceled, Err: errors.New("backup: upload canceled: snapshot source vanished")}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "run", func() bool { return finishedRuns(t, st, "t1") == 1 })
+	if m := runsOf(t, st, "t1")[0].Message; m != "backup: upload canceled: snapshot source vanished" {
+		t.Errorf("message = %q", m)
+	}
+}

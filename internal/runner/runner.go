@@ -840,8 +840,8 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 	} else {
 		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
 	}
-	if run.Status == backup.StatusCanceled {
-		run.Message = "已取消" // 取消（用户停止或关闭）的错误文本只是 context canceled，对用户无信息量
+	if run.Status == backup.StatusCanceled && ctx.Err() != nil {
+		run.Message = "已取消" // 用户停止或关闭：错误文本只是 context canceled，对用户无信息量
 	}
 
 	fin := time.Now()
