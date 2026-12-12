@@ -228,9 +228,9 @@ describe('Overview stop', () => {
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '取消' }))
     expect(cancelTask).not.toHaveBeenCalled()
   })
-  it('请求未完成前「停止」禁用', async () => {
+  it('请求发出后「停止」保持禁用，直到运行结束；下次运行时恢复可用', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([task])
-    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    const status = vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
     let done!: (v: { ok: boolean }) => void
     const cancelTask = vi.spyOn(api, 'cancelTask').mockReturnValue(new Promise((r) => (done = r)))
     renderPage(<Overview />)
@@ -240,7 +240,24 @@ describe('Overview stop', () => {
     await waitFor(() => expect(btn).toBeDisabled())
     expect(cancelTask).toHaveBeenCalledTimes(1)
     await act(async () => done({ ok: true }))
-    await waitFor(() => expect(btn).toBeEnabled())
+    // 请求已返回但运行尚未退出：仍禁用，避免再点得到 409
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已请求停止'))
+    expect(screen.getByRole('button', { name: '停止' })).toBeDisabled()
+    // 运行结束后按钮消失；再次运行时恢复可用
+    status.mockResolvedValue([{ ...runningStatus, running: false }])
+    await waitFor(() => expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument(), { timeout: 3000 })
+    status.mockResolvedValue([runningStatus])
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止' })).toBeEnabled(), { timeout: 3000 })
+  })
+  it('cancelTask 失败后「停止」恢复可用', async () => {
+    vi.spyOn(api, 'listTasks').mockResolvedValue([task])
+    vi.spyOn(api, 'status').mockResolvedValue([runningStatus])
+    vi.spyOn(api, 'cancelTask').mockRejectedValue(new Error('boom'))
+    renderPage(<Overview />)
+    await userEvent.click(await screen.findByRole('button', { name: '停止' }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '停止' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('boom')))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止' })).toBeEnabled())
   })
   it('cancelTask 返回 409 时用 toast 显示后端原因', async () => {
     vi.spyOn(api, 'listTasks').mockResolvedValue([task])

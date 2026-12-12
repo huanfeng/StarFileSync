@@ -31,7 +31,25 @@ export function Overview() {
   const pause = usePause()
   const paused = pause.data?.paused ?? false
   const [busy, setBusy] = useState(false)
+  // 已请求停止的任务：保持「停止」禁用直到运行结束（否则再点会得到 409）
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
+  // 每次拿到新状态时（渲染期间调整，见 React「根据 props 调整 state」）移除已不在运行的任务
+  const [seenStatus, setSeenStatus] = useState(status.data)
+  if (status.data !== seenStatus) {
+    setSeenStatus(status.data)
+    if (stopping.size > 0) {
+      const still = [...stopping].filter((id) => status.data?.some((s) => s.taskId === id && s.running))
+      if (still.length !== stopping.size) setStopping(new Set(still))
+    }
+  }
+
+  function unmarkStopping(id: string) {
+    setStopping((s) => {
+      const n = new Set(s)
+      n.delete(id)
+      return n
+    })
+  }
 
   const refreshStatus = () => qc.invalidateQueries({ queryKey: qk.status })
 
@@ -89,12 +107,8 @@ export function Overview() {
     } catch (e) {
       // 409：运行已结束
       toast.error(`无法停止「${t.name}」：${(e as Error).message}`)
+      unmarkStopping(t.id)
     } finally {
-      setStopping((s) => {
-        const n = new Set(s)
-        n.delete(t.id)
-        return n
-      })
       void refreshStatus()
     }
   }
