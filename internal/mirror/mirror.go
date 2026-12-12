@@ -262,6 +262,9 @@ func plan(ctx context.Context, src, dst fs.Fs) (d, n int64, err error) {
 	pctx, ci := fs.AddConfig(ctx)
 	ci.DryRun = true
 	ci.BackupDir = ""
+	// DryRun 下 rclone 为每个文件打一条 NOTICE「Skipped … as --dry-run is set」
+	// （20 万文件约 30 MiB 日志）；预演只取计数，只保留错误日志。
+	ci.LogLevel = fs.LogLevelError
 	group := newGroupName()
 	pctx = accounting.WithStatsGroup(pctx, group)
 	defer deleteGroup(group)
