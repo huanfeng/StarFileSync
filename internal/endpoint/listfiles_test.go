@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
+
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/walk"
 )
 
 func writeFile(t *testing.T, p, content string) {
@@ -114,5 +118,55 @@ func TestListFiles_Missing(t *testing.T) {
 	e, _ := filesFixture(t)
 	if _, err := ListFiles(context.Background(), e, "nope", true, 10); !errors.Is(err, ErrDirNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// stubObj 是只实现 Remote/Size/ModTime 的桩对象，记录 ModTime 调用。
+type stubObj struct {
+	fs.Object
+	remote string
+	calls  map[string]int
+}
+
+func (o stubObj) Remote() string { return o.remote }
+func (o stubObj) Size() int64    { return 1 }
+func (o stubObj) ModTime(context.Context) time.Time {
+	o.calls[o.remote]++
+	return time.Unix(1700000000, 0)
+}
+
+// ModTime 在 s3 等后端可能每次发一个 HEAD：只对最终返回的条目取 ModTime，
+// 且列举时启用 UseServerModTime（s3 直接用列举得到的 LastModified）。
+func TestListFiles_ModTimeOnlyForReturnedEntries(t *testing.T) {
+	calls := map[string]int{}
+	old := listR
+	t.Cleanup(func() { listR = old })
+	var serverModTime bool
+	listR = func(ctx context.Context, _ fs.Fs, _ string, _ bool, _ int, _ walk.ListType, fn fs.ListRCallback) error {
+		serverModTime = fs.GetConfig(ctx).UseServerModTime
+		var entries fs.DirEntries
+		for i := 9; i >= 0; i-- { // 倒序：每个条目都会先进堆再被挤出
+			entries = append(entries, stubObj{remote: fmt.Sprintf("f%d", i), calls: calls})
+		}
+		return fn(entries)
+	}
+	e, _ := filesFixture(t)
+	l, err := ListFiles(context.Background(), e, "", true, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"f0", "f1", "f2"}; !eq(paths(l), want) {
+		t.Fatalf("paths = %v", paths(l))
+	}
+	if l.TotalFiles != 10 || l.TotalBytes != 10 || l.Entries[0].ModTime == nil {
+		t.Fatalf("listing = %+v", l)
+	}
+	for p, n := range calls {
+		if p > "f2" || n != 1 {
+			t.Errorf("ModTime(%s) called %d times; want only f0..f2 once each", p, n)
+		}
+	}
+	if !serverModTime {
+		t.Error("UseServerModTime not set on listing ctx")
 	}
 }
