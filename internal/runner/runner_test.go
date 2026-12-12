@@ -1123,3 +1123,107 @@ func TestRunner_WatchStartFailureDegrades(t *testing.T) {
 	r.Reload()
 	waitFor(t, "flag cleared", func() bool { s, _ := statusOf(r, "t1"); return !s.WatchDegraded })
 }
+
+func TestRunner_PausedSkipsScheduledButManualRuns(t *testing.T) {
+	st := openStore(t)
+	hourly := schedule.Spec{Kind: schedule.KindInterval, Hours: 1}
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Schedule: hourly, Enabled: true})
+	clk := newClock()
+	r, rctx := newTestRunner(t, st, clk.Now, success)
+	if r.Paused() {
+		t.Fatal("default Paused = true")
+	}
+	r.SetPaused(true)
+	r.Start(rctx)
+
+	clk.Advance(61 * time.Minute)
+	r.Reload()
+	waitFor(t, "next run pushed", func() bool {
+		s, _ := statusOf(r, "t1")
+		return s.NextRun != nil && s.NextRun.After(clk.Now())
+	})
+	time.Sleep(50 * time.Millisecond)
+	if n := finishedRuns(t, st, "t1"); n != 0 {
+		t.Fatalf("paused scheduled runs = %d, want 0", n)
+	}
+
+	r.Trigger("t1") // 手动触发不受暂停影响
+	waitFor(t, "manual run", func() bool { return finishedRuns(t, st, "t1") == 1 })
+
+	r.SetPaused(false)
+	clk.Advance(61 * time.Minute)
+	r.Reload()
+	waitFor(t, "resumed scheduled run", func() bool { return finishedRuns(t, st, "t1") == 2 })
+}
+
+func TestRunner_PausedSkipsWatch(t *testing.T) {
+	shortWatch(t)
+	src := t.TempDir()
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", SourcePath: src, TargetRepoIDs: []string{"r1"}, Enabled: true, Watch: true})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.SetPaused(true)
+	r.Start(rctx)
+
+	deadline := time.Now().Add(600 * time.Millisecond)
+	for i := 0; time.Now().Before(deadline); i++ {
+		os.WriteFile(filepath.Join(src, "f.txt"), []byte(fmt.Sprint(i)), 0o644)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := finishedRuns(t, st, "t1"); n != 0 {
+		t.Fatalf("paused watch runs = %d, want 0", n)
+	}
+	r.SetPaused(false)
+	touchUntil(t, src, func() bool { return finishedRuns(t, st, "t1") >= 1 })
+}
+
+func TestRunner_LastMessage(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	var fail atomic.Bool
+	fail.Store(true)
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		if fail.Load() {
+			return backup.Result{Status: backup.StatusFailed, Message: "磁盘已满"}
+		}
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "failed run", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	if s, _ := statusOf(r, "t1"); s.LastMessage != "磁盘已满" {
+		t.Errorf("LastMessage = %q", s.LastMessage)
+	}
+
+	// 重启后从历史记录恢复。
+	r2, rctx2 := newTestRunner(t, st, time.Now, success)
+	r2.Start(rctx2)
+	if s, _ := statusOf(r2, "t1"); s.LastMessage != "磁盘已满" {
+		t.Errorf("LastMessage after restart = %q", s.LastMessage)
+	}
+
+	// 之后成功的运行清空。
+	fail.Store(false)
+	r.Trigger("t1")
+	waitFor(t, "success run", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus == backup.StatusSuccess })
+	if s, _ := statusOf(r, "t1"); s.LastMessage != "" {
+		t.Errorf("LastMessage after success = %q", s.LastMessage)
+	}
+}
+
+func TestRunner_LastMessagePrefersFailedTarget(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1", "r2"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, func(_ context.Context, _ store.Task, repoID string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		if repoID == "r1" {
+			return backup.Result{Status: backup.StatusSuccess, Message: "保留策略告警"}
+		}
+		return backup.Result{Status: backup.StatusFailed, Message: "目标不可写"}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "done", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	if s, _ := statusOf(r, "t1"); s.LastMessage != "目标不可写" {
+		t.Errorf("LastMessage = %q, want 失败目标的消息", s.LastMessage)
+	}
+}

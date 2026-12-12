@@ -1,0 +1,33 @@
+[package]
+name = "wfs-tray"
+version = "0.1.0"
+edition = "2021"
+description = "wind-filesync 桌面托盘"
+publish = false
+
+[[bin]]
+name = "wfs-tray"
+path = "src/main.rs"
+
+[dependencies]
+windui = "0.40"
+ureq = { version = "2", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+dirs = "5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+strip = true

@@ -48,6 +48,17 @@ kopia snapshot restore <快照ID> /restore/target
 
 请另行妥善保存仓库密码：丢失密码就无法解密仓库。
 
+## 桌面托盘
+
+桌面环境（Windows / Linux）可以用托盘程序 `wfs-tray` 查看任务状态、一键运行全部、暂停自动运行：
+
+```sh
+make build tray       # 需要 Rust 工具链；产物 bin/wfs 与 bin/wfs-tray
+./bin/wfs-tray        # 与 wfs 放在同一目录；连不上引擎时会自动拉起旁边的 wfs
+```
+
+托盘配置（`tray.toml` 的位置与字段）、认证方式和平台支持见 [tray/README.md](tray/README.md)。Docker 和服务器部署不需要托盘。
+
 ## 其他
 
 - 保留策略：任务未设置保留时永久保留全部快照。wfs 每次备份前都会把任务的保留设置写入该源目录的 kopia 策略，因此连接 kopia CLI 创建的仓库也不会误删快照；这类仓库的全局策略若不是永久保留，仓库页会有提示。

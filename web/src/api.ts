@@ -97,6 +97,7 @@ export interface TaskStatus {
   blocked: boolean
   blockedMessage: string
   watchDegraded: boolean
+  lastMessage: string
   mirrorProgress: null | { checkedFiles: number; transferredFiles: number; transferredBytes: number; deletes: number }
 }
 export interface Run {
@@ -257,6 +258,10 @@ export const api = {
   deleteNotifyChannel: (id: string) => request<void>('DELETE', `/api/notify/channels/${id}`),
   testNotifyChannel: (id: string) =>
     request<{ ok: boolean; error: string }>('POST', `/api/notify/channels/${id}/test`),
+
+  getPause: () => request<{ paused: boolean }>('GET', '/api/pause'),
+  setPause: (paused: boolean) => request<{ paused: boolean }>('PUT', '/api/pause', { paused }),
+  runAll: () => request<{ ok: boolean; count: number }>('POST', '/api/tasks/run-all'),
 
   status: () => request<TaskStatus[]>('GET', '/api/status'),
   listRuns: (limit: number, offset: number) => request<Run[]>('GET', `/api/runs?limit=${limit}&offset=${offset}`),
