@@ -109,3 +109,15 @@ func (s *Store) MarkStaleRunsFailed(ctx context.Context) error {
 		ms(time.Now()))
 	return err
 }
+
+// PruneRuns 删除任务 taskID 中最新 keep 条之外的已结束运行记录（running 记录不删），返回删除条数。
+// 排序同 ListRuns；走 idx_runs_task_started 索引，只涉及该任务的记录。
+func (s *Store) PruneRuns(ctx context.Context, taskID string, keep int) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE task_id = ? AND status <> 'running'
+		AND id NOT IN (SELECT id FROM runs WHERE task_id = ? ORDER BY started_at DESC, id DESC LIMIT ?)`,
+		taskID, taskID, max(keep, 0))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

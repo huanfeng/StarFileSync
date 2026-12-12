@@ -282,7 +282,7 @@
 `lastStatus` 取值同下方运行记录 `status`，从未运行为 `""`。`lastMessage` 是最近一次已完成运行中的消息：优先取未成功目标（失败/部分/阻止）的 `message`，没有再取任一目标的首个非空 `message`，都没有则 `""`。`mirrorProgress` 仅镜像运行中非 null。
 
 ### GET /api/runs?task=&limit=&offset=
-运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。
+运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。每个任务最多保留最近 1000 条运行记录：每条记录结束时删除该任务更早的已结束记录（运行中的记录不删）。
 
 ```json
 {"id":1,"taskId":"…","repoId":"…","targetKind":"repo|endpoint",

@@ -696,6 +696,8 @@ func TestRunner_ConfirmBypassesOnce(t *testing.T) {
 	if runs := runsOf(t, st, "t1"); runs[0].Status != backup.StatusBlocked {
 		t.Fatalf("run 1 status = %q, want blocked", runs[0].Status)
 	}
+	// 记录写完后 runTask 才置 blocked 状态。
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "t1"); return s.Blocked })
 	if err := r.Confirm("t1"); err != nil {
 		t.Fatal(err)
 	}
@@ -736,6 +738,7 @@ func TestRunner_ConfirmBindsToBlockedTargets(t *testing.T) {
 	r.Start(rctx)
 	r.Trigger("m1")
 	waitFor(t, "run 1", func() bool { return finishedRuns(t, st, "m1") == 2 })
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "m1"); return s.Blocked })
 	if err := r.Confirm("m1"); err != nil {
 		t.Fatal(err)
 	}
@@ -1249,5 +1252,31 @@ func TestRunner_MirrorRecordsPerFileErrors(t *testing.T) {
 	}
 	if run.Message != msg {
 		t.Errorf("message = %q, want %q", run.Message, msg)
+	}
+}
+
+// 每条运行记录结束后裁剪该任务的旧记录，只保留最新 runsKeep 条。
+func TestRunner_PrunesOldRuns(t *testing.T) {
+	old := runsKeep
+	runsKeep = 3
+	t.Cleanup(func() { runsKeep = old })
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		calls.Add(1)
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	for i := 1; i <= 5; i++ {
+		r.Trigger("t1")
+		// running 在记录写完并裁剪后才清除。
+		waitFor(t, fmt.Sprintf("run %d finished", i), func() bool {
+			s, _ := statusOf(r, "t1")
+			return calls.Load() == int32(i) && !s.Running
+		})
+	}
+	if n := len(runsOf(t, st, "t1")); n != 3 {
+		t.Errorf("runs = %d, want 3", n)
 	}
 }

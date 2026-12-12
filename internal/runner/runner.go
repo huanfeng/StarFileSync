@@ -40,6 +40,9 @@ const (
 	watchDebounce = 30 * time.Second
 	// eventBuffer 是事件队列容量；满时丢弃最旧的事件。
 	eventBuffer = 256
+	// runsKeepPerTask 是每个任务保留的运行记录条数：频繁运行的任务（如监听活跃目录，
+	// 最快每 30 秒一次）否则会让 runs 表无限增长。
+	runsKeepPerTask = 1000
 )
 
 // 监听相关的可替换变量（测试中缩短）。
@@ -49,6 +52,8 @@ var (
 	degradedInterval = 10 * time.Minute
 	// newWatcher 是 watch.New 的注入点（测试用）。
 	newWatcher = watch.New
+	// runsKeep 是 runsKeepPerTask 的注入点（测试用）。
+	runsKeep = runsKeepPerTask
 )
 
 // 运行记录的目标类型（store.Run.TargetKind / Event.TargetKind）。
@@ -802,6 +807,9 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 	run.FinishedAt = &fin
 	if err := r.st.FinishRun(recCtx, run); err != nil {
 		slog.Error("runner: finish run record", "task", t.ID, "target", tg.lockKey, "err", err)
+	}
+	if _, err := r.st.PruneRuns(recCtx, t.ID, runsKeep); err != nil {
+		slog.Warn("runner: prune old runs", "task", t.ID, "err", err)
 	}
 
 	r.mu.Lock()
