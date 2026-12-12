@@ -96,7 +96,7 @@ export function Repos() {
       {repos.isPending ? (
         <p className="text-sm text-muted">加载中…</p>
       ) : list.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-muted">还没有备份库</Card>
+        <Card className="p-8 text-center text-sm text-muted">暂无备份库</Card>
       ) : (
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">

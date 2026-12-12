@@ -30,11 +30,11 @@ import {
 } from './wizardModel'
 
 const steps = [
-  { title: '做什么', desc: '选择任务类型' },
-  { title: '从哪来', desc: '要备份或镜像的源目录' },
-  { title: '到哪去', desc: '' },
-  { title: '什么时候跑', desc: '自动运行的时机，之后也可以随时手动运行' },
-  { title: '确认', desc: '检查一遍，高级选项可以展开修改' },
+  { title: '任务类型', desc: '选择备份或镜像' },
+  { title: '源', desc: '指定要备份或镜像的源目录' },
+  { title: '目标', desc: '' },
+  { title: '运行计划', desc: '设置自动运行方式；任务创建后仍可手动运行' },
+  { title: '确认', desc: '核对任务配置；高级选项可展开调整' },
 ]
 
 const alreadyExistsMessage = '该位置已有备份库，请改为连接'
@@ -60,7 +60,7 @@ function repoText(c: RepoChoice, reuseName?: string): string {
   }
 }
 
-/** 新建任务向导：做什么 → 从哪来 → 到哪去 → 什么时候跑 → 确认 */
+/** 新建任务向导：任务类型 → 源 → 目标 → 运行计划 → 确认 */
 export function TaskWizard() {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -213,7 +213,7 @@ export function TaskWizard() {
 
   const current = steps[step - 1]
   const desc =
-    step === 3 ? (s.mode === 'mirror' ? '镜像到哪些存储位置' : '备份库放在哪个存储位置') : current.desc
+    step === 3 ? (s.mode === 'mirror' ? '选择镜像目标所在的存储位置' : '选择备份库所在的存储位置') : current.desc
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4">

@@ -86,7 +86,7 @@ export function Storage() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-muted">存储位置是备份库和镜像目标所在的地方，多个任务可以共用。</p>
+        <p className="text-sm text-muted">存储位置承载备份库与镜像目标，可被多个任务共用。</p>
         <Button variant="primary" onClick={() => setDialog({})}>
           <Plus className="size-4" />
           新建存储位置
@@ -108,7 +108,7 @@ export function Storage() {
         <p className="text-sm text-muted">加载中…</p>
       ) : list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 p-8 text-center">
-          <p className="text-sm text-muted">还没有存储位置</p>
+          <p className="text-sm text-muted">暂无存储位置</p>
           <Button variant="primary" onClick={() => setDialog({})}>
             <Plus className="size-4" />
             新建存储位置

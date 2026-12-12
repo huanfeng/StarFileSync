@@ -25,7 +25,7 @@ export function RepoForm({ open, onOpenChange, ...rest }: RepoFormProps) {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>新建或连接备份库</DialogTitle>
-          <DialogDescription>在存储位置上新建一个备份库，或把已经存在的备份库登记到本机（需要创建时设置的备份库密码）。</DialogDescription>
+          <DialogDescription>在存储位置上新建备份库，或将已有备份库登记到本机（需提供创建时设置的备份库密码）。</DialogDescription>
         </DialogHeader>
         {/* 弹窗关闭时内容卸载，表单状态随之重置 */}
         <Body {...rest} onCancel={() => onOpenChange(false)} />

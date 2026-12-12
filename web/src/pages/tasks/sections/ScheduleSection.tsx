@@ -102,7 +102,7 @@ export interface ScheduleSectionProps {
   localSource: boolean
 }
 
-/** 第 4 步：什么时候跑 */
+/** 第 4 步：运行计划 */
 export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChange, localSource }: ScheduleSectionProps) {
   const watchId = useId()
   return (
@@ -113,7 +113,7 @@ export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChan
           <Switch id={watchId} checked={watch} onCheckedChange={onWatchChange} className="mt-0.5" />
           <div>
             <Label htmlFor={watchId}>文件变化时自动运行</Label>
-            <p className="text-xs text-muted">监听本机源目录，有改动时稍后自动运行一次；可与上面的计划同时使用</p>
+            <p className="text-xs text-muted">监听本机源目录，检测到变更后延迟自动运行一次；可与上方的运行计划同时使用</p>
           </div>
         </div>
       ) : (

@@ -128,7 +128,7 @@ export function Overview() {
         <p className="text-sm text-muted">加载中…</p>
       ) : list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 p-10 text-center">
-          <h2 className="text-base font-semibold">还没有任务</h2>
+          <h2 className="text-base font-semibold">暂无任务</h2>
           <p className="max-w-md text-sm text-muted">
             备份会把源目录保存为多个可浏览、可恢复的版本；镜像则让目标目录始终与源目录保持一模一样。
           </p>

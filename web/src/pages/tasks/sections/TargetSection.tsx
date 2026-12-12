@@ -115,12 +115,12 @@ export interface TargetSectionProps {
   repo?: ReactNode
 }
 
-/** 第 3 步：到哪去 */
+/** 第 3 步：目标 */
 export function TargetSection({ state, onChange, repo }: TargetSectionProps) {
   if (state.mode === 'mirror') {
     return (
       <div className="flex flex-col gap-3">
-        <p className="text-xs text-muted">目标目录会与源保持一致，目标里多余的文件会被删除。</p>
+        <p className="text-xs text-muted">目标目录将与源保持一致，目标中多余的文件会被删除。</p>
         <MirrorTargets targets={state.mirrorTargets} onChange={(mirrorTargets) => onChange({ mirrorTargets })} />
       </div>
     )

@@ -122,17 +122,17 @@ function EditForm({ task }: { task: Task }) {
         </div>
       </SectionCard>
 
-      <SectionCard title="从哪来">
+      <SectionCard title="源">
         <SourceSection source={s.source} onChange={(source) => patch({ source })} remote={remote} onRemoteChange={setRemote} />
       </SectionCard>
 
       <SectionCard
-        title="到哪去"
-        description={backup ? '要把备份放到新的位置，请新建任务，向导会帮你创建或连接备份库。' : '目标目录会与源保持一致。'}
+        title="目标"
+        description={backup ? '备份库位置不可更改；如需备份到其他位置，请新建任务，向导将创建或连接备份库。' : '目标目录会与源保持一致。'}
       >
         {backup ? (
           (repos.data ?? []).length === 0 ? (
-            <p className="text-sm text-muted">{repos.isPending ? '加载中…' : '还没有备份库'}</p>
+            <p className="text-sm text-muted">{repos.isPending ? '加载中…' : '暂无备份库'}</p>
           ) : (
             <ul className="flex flex-col gap-1.5">
               {(repos.data ?? []).map((r) => (
@@ -158,7 +158,7 @@ function EditForm({ task }: { task: Task }) {
         )}
       </SectionCard>
 
-      <SectionCard title="什么时候跑">
+      <SectionCard title="运行计划">
         <ScheduleSection
           schedule={s.schedule}
           onScheduleChange={(schedule) => patch({ schedule })}

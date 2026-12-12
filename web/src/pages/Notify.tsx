@@ -83,7 +83,7 @@ function ChannelForm({
           <SelectItem value="digest">每日汇总</SelectItem>
         </SelectField>
         {mode === 'throttle' && (
-          <Field label="节流分钟">
+          <Field label="限频间隔（分钟）">
             <Input type="number" min={0} value={throttle} onChange={(e) => setThrottle(Number(e.target.value))} />
           </Field>
         )}
@@ -180,7 +180,7 @@ export function Notify() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-muted">任务失败时通过飞书或 Webhook 通知你。</p>
+        <p className="text-sm text-muted">任务失败时通过飞书或 Webhook 发送通知。</p>
         <Button variant="primary" onClick={() => setEditing('new')}>
           <Plus className="size-4" />
           新建渠道
@@ -194,7 +194,7 @@ export function Notify() {
       {channels.isPending ? (
         <p className="text-sm text-muted">加载中…</p>
       ) : list.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-muted">还没有通知渠道</Card>
+        <Card className="p-8 text-center text-sm text-muted">暂无通知渠道</Card>
       ) : (
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">

@@ -69,7 +69,7 @@ export function SummaryStep({ state, onChange, endpoints, repoText, runNow, onRu
               <Row label="备份库">{repoText}</Row>
             </>
           )}
-          <Row label="计划">
+          <Row label="运行计划">
             {describeSchedule(state.schedule)}
             {local && state.watch && '，文件变化时也会运行'}
           </Row>

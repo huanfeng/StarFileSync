@@ -10,7 +10,7 @@ export interface SourceSectionProps {
   onRemoteChange(r: boolean): void
 }
 
-/** 第 2 步：从哪来 */
+/** 第 2 步：源 */
 export function SourceSection({ source, onChange, remote, onRemoteChange }: SourceSectionProps) {
   return (
     <div className="flex flex-col gap-3">

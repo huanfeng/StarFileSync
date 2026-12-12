@@ -61,7 +61,7 @@ export function RepoSection({ choice, onChange, locating, noTarget, locateError,
       )}
       {choice.kind === 'create' && (
         <Notice tone="info" icon={<Info className="mt-0.5 size-4 shrink-0 text-accent" />}>
-          该位置还没有备份库，将新建一个。
+          该位置尚无备份库，将新建。
         </Notice>
       )}
       {choice.kind === 'unknown' && (

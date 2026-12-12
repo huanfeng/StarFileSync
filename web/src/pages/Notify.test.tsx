@@ -40,7 +40,7 @@ describe('Notify', () => {
     await selectOption('类型', 'Webhook')
     expect(screen.queryByLabelText('签名密钥')).not.toBeInTheDocument()
     await selectOption('通知方式', '每日汇总')
-    expect(screen.queryByLabelText('节流分钟')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('限频间隔（分钟）')).not.toBeInTheDocument()
     await userEvent.type(screen.getByLabelText('汇总时间'), '08:30')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(create).toHaveBeenCalled())

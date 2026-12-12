@@ -85,7 +85,7 @@ export function TaskList() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-muted">备份保留多个版本；镜像让目标与源保持一致。</p>
+        <p className="text-sm text-muted">备份保留多个历史版本；镜像使目标与源保持一致。</p>
         <Button variant="primary" onClick={() => navigate('/tasks/new')}>
           <Plus className="size-4" />
           新建任务
@@ -107,7 +107,7 @@ export function TaskList() {
         <p className="text-sm text-muted">加载中…</p>
       ) : list.length === 0 ? (
         <Card className="flex flex-col items-center gap-3 p-8 text-center">
-          <p className="text-sm text-muted">还没有任务</p>
+          <p className="text-sm text-muted">暂无任务</p>
           <Button variant="primary" onClick={() => navigate('/tasks/new')}>
             <Plus className="size-4" />
             新建任务
@@ -122,7 +122,7 @@ export function TaskList() {
                 <th className="px-3 py-2 font-medium">模式</th>
                 <th className="px-3 py-2 font-medium">源</th>
                 <th className="px-3 py-2 font-medium">目标</th>
-                <th className="px-3 py-2 font-medium">计划</th>
+                <th className="px-3 py-2 font-medium">运行计划</th>
                 <th className="px-3 py-2 font-medium">启用</th>
                 <th className="px-3 py-2" />
               </tr>
