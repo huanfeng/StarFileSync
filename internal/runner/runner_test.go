@@ -1407,3 +1407,46 @@ func TestRunner_CancelRunRequiresRunning(t *testing.T) {
 		t.Errorf("canceled = %v, pending triggers = %d; want false, 1", canceled, len(ts.trigger))
 	}
 }
+
+// 运行中 Confirm 登记的批准随被丢弃的触发一起作废：否则之后某次普通运行会跳过防护。
+func TestRunner_CancelRunDropsPendingConfirm(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	started := make(chan struct{}, 10)
+	var mu sync.Mutex
+	var skips []bool
+	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, _ store.Task, _ string, opt backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		mu.Lock()
+		skips = append(skips, opt.SkipGuard)
+		n := len(skips)
+		mu.Unlock()
+		switch n {
+		case 1:
+			return backup.Result{Status: backup.StatusBlocked, Message: "文件数骤降"}
+		case 2:
+			started <- struct{}{}
+			<-ctx.Done()
+			return backup.Result{Status: backup.StatusCanceled, Err: ctx.Err()}
+		}
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "t1"); return s.Blocked && !s.Running })
+	r.Trigger("t1")
+	<-started
+	if err := r.Confirm("t1"); err != nil { // 运行中确认：批准与触发都在排队
+		t.Fatal(err)
+	}
+	if !r.CancelRun("t1") {
+		t.Fatal("CancelRun = false")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && finishedRuns(t, st, "t1") == 2 })
+	r.Trigger("t1")
+	waitFor(t, "run 3", func() bool { return finishedRuns(t, st, "t1") == 3 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(skips) != 3 || skips[2] {
+		t.Errorf("skips = %v, want run 3 not skipping the guard", skips)
+	}
+}

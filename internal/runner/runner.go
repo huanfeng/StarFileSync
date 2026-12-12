@@ -721,6 +721,9 @@ func (r *Runner) CancelRun(taskID string) bool {
 	case <-ts.trigger:
 	default:
 	}
+	// 运行中 Confirm 登记的批准只属于被丢弃的那次触发（本次运行开始时已消费过），一并作废，
+	// 否则之后某次普通运行会跳过防护。
+	ts.confirm, ts.confirmUnknown = nil, false
 	ts.runCancel()
 	return true
 }
