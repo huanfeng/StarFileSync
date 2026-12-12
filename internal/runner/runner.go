@@ -712,7 +712,9 @@ func (r *Runner) CancelRun(taskID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ts := r.tasks[taskID]
-	if ts == nil || ts.runCancel == nil {
+	// 只看 running：worker 已取走触发但还没开始（或已结束）的窗口里不算运行中，
+	// 否则会返回成功却只丢掉了排队的触发。
+	if ts == nil || !ts.running || ts.runCancel == nil {
 		return false
 	}
 	select {

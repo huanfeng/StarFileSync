@@ -1388,3 +1388,22 @@ func TestRunner_CancelWhileWaitingForTargetLock(t *testing.T) {
 	default:
 	}
 }
+
+// worker 已取走触发但运行尚未开始（或已结束、尚未清理）时 running 为 false：
+// 此时不算「正在运行」，CancelRun 返回 false，也不丢弃排队的触发。
+func TestRunner_CancelRunRequiresRunning(t *testing.T) {
+	st := openStore(t)
+	r := New(st, nil, time.Now)
+	canceled := false
+	r.mu.Lock()
+	ts := r.stateLocked("t1")
+	ts.runCancel = func() { canceled = true }
+	ts.trigger <- struct{}{}
+	r.mu.Unlock()
+	if r.CancelRun("t1") {
+		t.Error("CancelRun = true while not running")
+	}
+	if canceled || len(ts.trigger) != 1 {
+		t.Errorf("canceled = %v, pending triggers = %d; want false, 1", canceled, len(ts.trigger))
+	}
+}
