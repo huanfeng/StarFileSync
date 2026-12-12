@@ -99,6 +99,23 @@
 - 响应为目录列表（见下「目录列表」）。目录不存在 → `200` + `notFound:true`；连接类失败 → `200` + `error`；超时 10 秒；最多 1000 项（超出 `truncated:true`）。
 - 本机路径不是绝对路径 → `400`。
 
+### GET /api/endpoints/{id}/files?path=&recursive=&limit=
+列已保存存储位置下的**文件与目录**，用于核对镜像/备份在目标上留下了什么（local/smb/webdav/s3 通用）。
+
+- `path`：相对该端点 `path` 的子路径，清理规则同 browse（`..` 不会逃出端点根）；默认空。
+- `recursive`：默认 `false`（只列直接子项）；非 `true/false` 等布尔值 → `400`。
+- `limit`：默认 1000，上限 10000（超出按上限）；非正整数或非数字 → `400`。
+- 端点不存在 → `404`。
+
+```json
+{"path":"sub","entries":[{"path":"rel/x.png","name":"x.png","size":123,"modTime":"2026-01-02T03:04:05Z","isDir":false}],
+ "truncated":false,"totalFiles":1,"totalDirs":0,"totalBytes":123}
+```
+
+- `entries` 按 `path`（相对 `path` 参数）升序，目录项 `isDir:true`、`size:0`；`modTime` 未知时为 `null`。最多返回 `limit` 项（保留字典序最小的），`truncated` 表示还有未返回的项。
+- `totalFiles/totalDirs/totalBytes` 统计遍历到的**全部**内容，不受 `limit` 影响，可用于核对大目录的数量而不传输列表。遍历为流式，内存只与 `limit` 有关。
+- 目录不存在 → `200` + `notFound:true`（合计为 0）；连接类失败或超过 120 秒 → `200` + `error`（带已统计的部分合计）。
+
 ---
 
 ## 本机目录 `fs`

@@ -79,6 +79,7 @@ func (s *Server) routes() {
 	priv("POST /api/endpoints/{id}/probe", s.probeEndpoint)
 	priv("POST /api/endpoints/test", s.testEndpoint)
 	priv("POST /api/endpoints/browse", s.browseEndpoint)
+	priv("GET /api/endpoints/{id}/files", s.listEndpointFiles)
 
 	priv("GET /api/fs/local", s.fsLocal)
 
