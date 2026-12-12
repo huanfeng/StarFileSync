@@ -128,7 +128,7 @@ type Runner struct {
 	stopped      bool            // 调度循环已退出，不再启动新的 goroutine
 	tasks        map[string]*taskState
 	order        []string // Status 的输出顺序（与 store.ListTasks 一致）
-	repoLocks    map[string]*sync.Mutex
+	repoLocks    map[string]targetLock
 	maintNext    map[string]time.Time
 	maintRunning map[string]bool
 	subscribers  []func(Event)
@@ -202,7 +202,7 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		reload:       make(chan struct{}, 1),
 		events:       make(chan Event, eventBuffer),
 		tasks:        map[string]*taskState{},
-		repoLocks:    map[string]*sync.Mutex{},
+		repoLocks:    map[string]targetLock{},
 		maintNext:    map[string]time.Time{},
 		maintRunning: map[string]bool{},
 		watchers:     map[string]*watchEntry{},
@@ -809,10 +809,13 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 }
 
 // runTarget 在持有目标锁的情况下对单个目标执行一次运行，记录一条 Run 并发布事件，返回该 Run。
+// 等锁期间 ctx 被取消（停止或关闭）时不执行，直接记为 canceled。
 func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGuard bool, approved int64, ts *taskState) store.Run {
 	lock := r.repoLock(tg.lockKey)
-	lock.Lock()
-	defer lock.Unlock()
+	locked := lock.lock(ctx) == nil
+	if locked {
+		defer lock.unlock()
+	}
 
 	// 记录写入不随关闭而取消，保证运行记录完整。
 	recCtx := context.WithoutCancel(ctx)
@@ -825,7 +828,9 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 	}
 	run.ID = runID
 
-	if tg.kind == TargetEndpoint {
+	if !locked {
+		run.Status, run.Message = backup.StatusCanceled, "已取消"
+	} else if tg.kind == TargetEndpoint {
 		r.execMirror(ctx, t, tg, skipGuard, approved, ts, &run)
 	} else {
 		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
@@ -1012,13 +1017,29 @@ func aggregate(statuses []string) string {
 	return worst
 }
 
-// repoLock 返回目标的互斥锁：仓库 ID（备份与维护共享）或镜像目标 "endpoint:<id>:<subPath>"。
-func (r *Runner) repoLock(repoID string) *sync.Mutex {
+// targetLock 是可随 ctx 放弃等待的互斥锁（容量 1 的通道）：
+// 运行在等锁时被停止，不必等持锁的任务结束。
+type targetLock chan struct{}
+
+// lock 获取锁；ctx 先被取消时放弃并返回 ctx.Err()。
+func (l targetLock) lock(ctx context.Context) error {
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l targetLock) unlock() { <-l }
+
+// repoLock 返回目标的锁：仓库 ID（备份与维护共享）或镜像目标 "endpoint:<id>:<subPath>"。
+func (r *Runner) repoLock(repoID string) targetLock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l, ok := r.repoLocks[repoID]
 	if !ok {
-		l = &sync.Mutex{}
+		l = make(targetLock, 1)
 		r.repoLocks[repoID] = l
 	}
 	return l
@@ -1064,11 +1085,10 @@ func (r *Runner) maintainDue(ctx context.Context) {
 // runMaintenance 在持有仓库锁的情况下执行一次维护（等待该仓库上正在运行的备份结束）。
 func (r *Runner) runMaintenance(ctx context.Context, repoID string) {
 	lock := r.repoLock(repoID)
-	lock.Lock()
-	defer lock.Unlock()
-	if ctx.Err() != nil {
+	if lock.lock(ctx) != nil {
 		return
 	}
+	defer lock.unlock()
 	if err := r.maintain(ctx, repoID); err != nil && ctx.Err() == nil {
 		slog.Error("runner: maintenance", "repo", repoID, "err", err)
 	}

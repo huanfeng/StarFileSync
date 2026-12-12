@@ -1353,3 +1353,38 @@ func TestRunner_CancelRunMirror(t *testing.T) {
 		t.Fatalf("runs = %+v calls = %d, want one canceled (e2 not started)", runs, calls.Load())
 	}
 }
+
+// 等待目标锁时停止：不必等持锁的任务结束，立即记一条 canceled「已取消」。
+func TestRunner_CancelWhileWaitingForTargetLock(t *testing.T) {
+	st := openStore(t)
+	same := []store.MirrorTarget{{EndpointID: "e1", SubPath: "x"}}
+	putTask(t, st, store.Task{ID: "a", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	putTask(t, st, store.Task{ID: "b", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	started := make(chan string, 3)
+	release := make(chan struct{})
+	defer close(release)
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(_ context.Context, tk store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		started <- tk.ID
+		<-release
+		return mirror.Result{Status: mirror.StatusSuccess}
+	}
+	r.Start(rctx)
+	r.Trigger("a")
+	<-started
+	r.Trigger("b")
+	waitFor(t, "b waiting", func() bool { s, _ := statusOf(r, "b"); return s.Running })
+	if !r.CancelRun("b") {
+		t.Fatal("CancelRun(b) = false")
+	}
+	waitFor(t, "b canceled", func() bool { s, _ := statusOf(r, "b"); return !s.Running })
+	runs := runsOf(t, st, "b")
+	if len(runs) != 1 || runs[0].Status != mirror.StatusCanceled || runs[0].Message != "已取消" {
+		t.Fatalf("b runs = %+v, want one canceled 已取消", runs)
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("%s started its exec", id)
+	default:
+	}
+}
