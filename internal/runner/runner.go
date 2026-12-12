@@ -865,10 +865,16 @@ func (r *Runner) execMirror(ctx context.Context, t store.Task, tg target, skipGu
 		r.mu.Unlock()
 	}
 	run.Status, run.Files, run.Bytes = res.Status, res.Transferred, res.Bytes
-	if res.Err != nil {
+	run.ErrorCount, run.FailedPaths = res.ErrorCount, res.FailedPaths
+	if res.Err != nil && run.ErrorCount == 0 {
 		run.ErrorCount = 1
 	}
-	run.Message = strings.Join(messages(res.Message, res.Err), "; ")
+	if len(res.FailedPaths) > 0 {
+		// 消息已以首个逐文件错误开头；rclone 的最终错误多是连带结果（如目录时间设置失败），不再附加。
+		run.Message = res.Message
+	} else {
+		run.Message = strings.Join(messages(res.Message, res.Err), "; ")
+	}
 }
 
 // messages 返回面向用户的说明与错误文本；错误文本已包含在说明中时不重复。

@@ -80,8 +80,20 @@ type Result struct {
 	Checks                    int64
 	Bytes                     int64
 	PlannedDeletes, DestFiles int64 // 防护预演得到的 D 与 N（SkipGuard 时为 0）
-	Message                   string
-	Err                       error
+	// ErrorCount 是失败时最后一次 sync 尝试的错误数（rclone 统计）；失败但统计为 0 时计 1。
+	ErrorCount int64
+	// FailedPaths 是最后一次尝试中出错的路径（相对源/目标根，最多 maxFailedPaths 个），
+	// 需要 InstallErrorCapture 才能收集。
+	FailedPaths []string
+	Message     string
+	Err         error
+}
+
+// attemptErrors 是一次 sync 尝试的出错情况。
+type attemptErrors struct {
+	count int64    // rclone 统计的错误数
+	paths []string // 出错路径（有上限）
+	first string   // 第一个逐文件错误 "<路径>: <消息>"
 }
 
 // Run 把 src 镜像到 dst。onProgress 可为 nil。
@@ -176,6 +188,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	// 取消、致命错误（含 --max-delete 超限）与 NoRetry 错误不重试。
 	// Result 的 Transferred/Deleted/Bytes 跨尝试累计（这些改动确实发生了），Checks 取最后一次。
 	var total, p Progress
+	var errs attemptErrors
 	for attempt := 1; ; attempt++ {
 		actx := rctx
 		if maxDelete >= 0 {
@@ -191,7 +204,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 					TransferredBytes: base.TransferredBytes + q.TransferredBytes, Deletes: base.Deletes + q.Deletes})
 			}
 		}
-		p, err = syncOnce(actx, src, dst, cb)
+		p, errs, err = syncOnce(actx, src, dst, cb)
 		total.TransferredFiles += p.TransferredFiles
 		total.TransferredBytes += p.TransferredBytes
 		total.Deletes += p.Deletes
@@ -215,6 +228,14 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 			err = fmt.Errorf("实际删除超过已确认的数量（已确认 %d 个，上限 %d 个），已中止: %w", opt.ApprovedDeletes, maxDelete, err)
 		}
 		r := errResult(ctx, fmt.Errorf("镜像失败: %w", err))
+		if r.Status == StatusFailed {
+			// 只取最后一次尝试：每次尝试都会重新比对全部文件，仍未解决的错误必然在最后一次里重现；
+			// 早先尝试中出错、后来重试成功的文件不算失败。
+			r.ErrorCount, r.FailedPaths = max(errs.count, 1), errs.paths
+			if errs.first != "" {
+				r.Message = fmt.Sprintf("镜像失败：%d 个错误，例如 %s", r.ErrorCount, errs.first)
+			}
+		}
 		r.Transferred, r.Deleted, r.Checks, r.Bytes = res.Transferred, res.Deleted, res.Checks, res.Bytes
 		r.PlannedDeletes, r.DestFiles = res.PlannedDeletes, res.DestFiles
 		return r
@@ -234,11 +255,13 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	return res
 }
 
-// syncOnce 在独立统计分组下执行一次正式 sync，返回该次尝试的最终进度。
-func syncOnce(ctx context.Context, src, dst fs.Fs, onProgress func(Progress)) (Progress, error) {
+// syncOnce 在独立统计分组下执行一次正式 sync，返回该次尝试的最终进度与出错情况。
+func syncOnce(ctx context.Context, src, dst fs.Fs, onProgress func(Progress)) (Progress, attemptErrors, error) {
 	group := newGroupName()
 	ctx = accounting.WithStatsGroup(ctx, group)
 	defer deleteGroup(group)
+	collector, unregister := registerCollector(group)
+	defer unregister()
 	stats := accounting.Stats(ctx)
 	snapshot := func() Progress {
 		return Progress{
@@ -251,7 +274,12 @@ func syncOnce(ctx context.Context, src, dst fs.Fs, onProgress func(Progress)) (P
 	stopProgress := startProgress(snapshot, onProgress)
 	err := syncFn(ctx, dst, src, false)
 	stopProgress()
-	return snapshot(), err
+	var errs attemptErrors
+	if err != nil {
+		errs.count = stats.GetErrors()
+		errs.paths, errs.first = collector.result()
+	}
+	return snapshot(), errs, err
 }
 
 // plan 以 DryRun 在独立统计分组下预演一次 sync，返回计划删除数 D 与目标现有文件数 N。

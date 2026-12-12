@@ -1227,3 +1227,27 @@ func TestRunner_LastMessagePrefersFailedTarget(t *testing.T) {
 		t.Errorf("LastMessage = %q, want 失败目标的消息", s.LastMessage)
 	}
 }
+
+// 镜像的逐文件错误（数量、路径、首个错误）写入运行记录；已有逐文件错误时不再附加 rclone 的最终错误。
+func TestRunner_MirrorRecordsPerFileErrors(t *testing.T) {
+	st := openStore(t)
+	putEndpoint(t, st, "e1", "盘一")
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true,
+		MirrorTargets: []store.MirrorTarget{{EndpointID: "e1"}}})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	msg := "镜像失败：3001 个错误，例如 bad/u0001.dat: permission denied"
+	r.mirrorExec = func(context.Context, store.Task, store.MirrorTarget, bool, int64, func(mirror.Progress)) mirror.Result {
+		return mirror.Result{Status: mirror.StatusFailed, ErrorCount: 3001, FailedPaths: []string{"bad/u0001.dat", "bad/u0002.dat"},
+			Message: msg, Err: errors.New("镜像失败: failed to set directory modtime")}
+	}
+	r.Start(rctx)
+	r.Trigger("m1")
+	waitFor(t, "finished run", func() bool { return finishedRuns(t, st, "m1") == 1 })
+	run := runsOf(t, st, "m1")[0]
+	if run.Status != "failed" || run.ErrorCount != 3001 || len(run.FailedPaths) != 2 || run.FailedPaths[0] != "bad/u0001.dat" {
+		t.Errorf("run = %+v", run)
+	}
+	if run.Message != msg {
+		t.Errorf("message = %q, want %q", run.Message, msg)
+	}
+}
