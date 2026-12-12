@@ -371,6 +371,20 @@ func (s *Server) confirmTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
+// cancelTask 停止任务当前的这一次运行（并丢弃运行中合并的待运行触发）；任务当前没有运行时返回 409。
+func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.d.Store.GetTask(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !s.d.Runner.CancelRun(id) {
+		writeErr(w, &conflict{"任务当前没有运行"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
 // runAllTasks 对所有已启用任务各触发一次运行（不受全局暂停影响）。
 func (s *Server) runAllTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := s.d.Store.ListTasks(r.Context())

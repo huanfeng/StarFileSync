@@ -99,6 +99,24 @@
 - 响应为目录列表（见下「目录列表」）。目录不存在 → `200` + `notFound:true`；连接类失败 → `200` + `error`；超时 10 秒；最多 1000 项（超出 `truncated:true`）。
 - 本机路径不是绝对路径 → `400`。
 
+### GET /api/endpoints/{id}/files?path=&recursive=&limit=
+列已保存存储位置下的**文件与目录**，用于核对镜像/备份在目标上留下了什么（local/smb/webdav/s3 通用）。
+
+- `path`：相对该端点 `path` 的子路径，清理规则同 browse（`..` 不会逃出端点根）；默认空。
+  若 `path` 指向端点根内一个指向外部的符号链接目录，会跟随该链接列出其内容；已登录用户本就能经 `/api/fs/local` 浏览本机，不额外限制。
+- `recursive`：默认 `false`（只列直接子项）；非 `true/false` 等布尔值 → `400`。
+- `limit`：默认 1000，上限 10000（超出按上限）；非正整数或非数字 → `400`。
+- 端点不存在 → `404`。
+
+```json
+{"path":"sub","entries":[{"path":"rel/x.png","name":"x.png","size":123,"modTime":"2026-01-02T03:04:05Z","isDir":false}],
+ "truncated":false,"totalFiles":1,"totalDirs":0,"totalBytes":123}
+```
+
+- `entries` 按 `path`（相对 `path` 参数）升序，目录项 `isDir:true`、`size:0`；`modTime` 未知时为 `null`（s3 取列举结果中的服务端修改时间，不逐个 HEAD）。最多返回 `limit` 项（保留字典序最小的），`truncated` 表示还有未返回的项。
+- `totalFiles/totalDirs/totalBytes` 统计遍历到的**全部**内容，不受 `limit` 影响，可用于核对大目录的数量而不传输列表。遍历为流式，内存只与 `limit` 有关。
+- 目录不存在 → `200` + `notFound:true`（合计为 0）；连接类失败或超过 120 秒 → `200` + `error`（带已统计的部分合计）。
+
 ---
 
 ## 本机目录 `fs`
@@ -232,6 +250,10 @@
 ### POST /api/tasks/{id}/confirm
 确认镜像任务中被删除防护阻止的操作，并触发运行。→ `202 {"ok":true}`；当前没有待确认操作 → `409`。
 
+### POST /api/tasks/{id}/cancel
+停止任务当前的这一次运行，异步生效。→ `202 {"ok":true}`；任务不存在 → `404`；当前没有运行 → `409 {"error":"任务当前没有运行"}`。
+被打断的目标记为 `canceled`（`message` 为「已取消」），其余目标不再开始；运行中合并的待运行触发一并丢弃，之后的定时、监听与手动触发照常生效。已传输的内容保留：备份下次运行会去重复用已上传的数据；镜像已复制到目标的文件留在目标中，下次运行继续。
+
 ### POST /api/tasks/run-all
 对所有已启用（`enabled=true`）任务各触发一次运行，异步执行，不受全局暂停影响。→ `202 {"ok":true,"count":N}`，`N` 为被触发的任务数。
 
@@ -265,7 +287,7 @@
 `lastStatus` 取值同下方运行记录 `status`，从未运行为 `""`。`lastMessage` 是最近一次已完成运行中的消息：优先取未成功目标（失败/部分/阻止）的 `message`，没有再取任一目标的首个非空 `message`，都没有则 `""`。`mirrorProgress` 仅镜像运行中非 null。
 
 ### GET /api/runs?task=&limit=&offset=
-运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。
+运行记录，按开始时间倒序。`limit` 默认 50、最大 500；`limit`、`offset` 非负整数，否则 `400`。每个任务最多保留最近 1000 条运行记录：每条记录结束时删除该任务更早的已结束记录（运行中的记录不删）。
 
 ```json
 {"id":1,"taskId":"…","repoId":"…","targetKind":"repo|endpoint",
@@ -275,6 +297,8 @@
 ```
 
 `repoId` 是目标 ID：`targetKind=repo` 时为仓库 ID，`endpoint` 时为端点 ID。
+
+`errorCount` 与 `failedPaths`（最多 200 条）：备份为 kopia 统计的出错条目；镜像失败时为最后一次 sync 尝试中 rclone 统计的错误数与出错路径（相对源/目标根），`message` 以首个逐文件错误开头（`镜像失败：N 个错误，例如 <路径>: <错误>`）。没有逐文件错误可记录时（如目标不可访问），`message` 为 `镜像失败：<rclone 的最终错误>`，镜像的 `errorCount` 为 1，`failedPaths` 为空。
 
 ---
 

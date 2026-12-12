@@ -79,6 +79,7 @@ func (s *Server) routes() {
 	priv("POST /api/endpoints/{id}/probe", s.probeEndpoint)
 	priv("POST /api/endpoints/test", s.testEndpoint)
 	priv("POST /api/endpoints/browse", s.browseEndpoint)
+	priv("GET /api/endpoints/{id}/files", s.listEndpointFiles)
 
 	priv("GET /api/fs/local", s.fsLocal)
 
@@ -95,6 +96,7 @@ func (s *Server) routes() {
 	priv("DELETE /api/tasks/{id}", s.deleteTask)
 	priv("POST /api/tasks/{id}/run", s.runTask)
 	priv("POST /api/tasks/{id}/confirm", s.confirmTask)
+	priv("POST /api/tasks/{id}/cancel", s.cancelTask)
 
 	priv("POST /api/tasks/run-all", s.runAllTasks)
 

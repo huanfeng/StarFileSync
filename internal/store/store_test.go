@@ -401,3 +401,50 @@ func TestStore_DeleteEndpointInUseByMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// PruneRuns 只裁剪指定任务：保留最新 keep 条，删除更早的已结束记录，running 记录始终保留。
+func TestStore_PruneRuns(t *testing.T) {
+	ctx := context.Background()
+	s := openTemp(t)
+	ids := map[string][]int64{}
+	for i := 0; i < 25; i++ {
+		for _, task := range []string{"a", "b", "c"} {
+			id, err := s.StartRunTarget(ctx, task, "endpoint", "e1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[task] = append(ids[task], id)
+			if task == "a" && i == 0 {
+				continue // 最早的一条保持 running
+			}
+			if err := s.FinishRun(ctx, Run{ID: id, Status: "success"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	n, err := s.PruneRuns(ctx, "a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 14 {
+		t.Errorf("deleted %d, want 14 (15 beyond keep, 1 still running)", n)
+	}
+	runs, _ := s.ListRuns(ctx, "a", 0, 0)
+	got := map[int64]bool{}
+	for _, r := range runs {
+		got[r.ID] = true
+	}
+	if len(runs) != 11 || !got[ids["a"][0]] {
+		t.Errorf("task a has %d runs (running kept: %v), want 11 incl. running", len(runs), got[ids["a"][0]])
+	}
+	for _, id := range ids["a"][15:] {
+		if !got[id] {
+			t.Errorf("newest run %d was pruned", id)
+		}
+	}
+	for _, task := range []string{"b", "c"} {
+		if rs, _ := s.ListRuns(ctx, task, 0, 0); len(rs) != 25 {
+			t.Errorf("task %s has %d runs, want 25 (untouched)", task, len(rs))
+		}
+	}
+}

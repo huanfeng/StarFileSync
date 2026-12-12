@@ -40,6 +40,9 @@ const (
 	watchDebounce = 30 * time.Second
 	// eventBuffer 是事件队列容量；满时丢弃最旧的事件。
 	eventBuffer = 256
+	// runsKeepPerTask 是每个任务保留的运行记录条数：频繁运行的任务（如监听活跃目录，
+	// 最快每 30 秒一次）否则会让 runs 表无限增长。
+	runsKeepPerTask = 1000
 )
 
 // 监听相关的可替换变量（测试中缩短）。
@@ -49,6 +52,8 @@ var (
 	degradedInterval = 10 * time.Minute
 	// newWatcher 是 watch.New 的注入点（测试用）。
 	newWatcher = watch.New
+	// runsKeep 是 runsKeepPerTask 的注入点（测试用）。
+	runsKeep = runsKeepPerTask
 )
 
 // 运行记录的目标类型（store.Run.TargetKind / Event.TargetKind）。
@@ -123,7 +128,7 @@ type Runner struct {
 	stopped      bool            // 调度循环已退出，不再启动新的 goroutine
 	tasks        map[string]*taskState
 	order        []string // Status 的输出顺序（与 store.ListTasks 一致）
-	repoLocks    map[string]*sync.Mutex
+	repoLocks    map[string]targetLock
 	maintNext    map[string]time.Time
 	maintRunning map[string]bool
 	subscribers  []func(Event)
@@ -142,6 +147,8 @@ type taskState struct {
 	trigger chan struct{} // 容量 1：触发合并
 	cancel  context.CancelFunc
 	started bool // worker 已启动
+	// runCancel 取消当前这一次运行（不影响 worker）；没有运行时为 nil。见 CancelRun。
+	runCancel context.CancelFunc
 
 	enabled bool
 	spec    schedule.Spec
@@ -195,7 +202,7 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		reload:       make(chan struct{}, 1),
 		events:       make(chan Event, eventBuffer),
 		tasks:        map[string]*taskState{},
-		repoLocks:    map[string]*sync.Mutex{},
+		repoLocks:    map[string]targetLock{},
 		maintNext:    map[string]time.Time{},
 		maintRunning: map[string]bool{},
 		watchers:     map[string]*watchEntry{},
@@ -686,8 +693,39 @@ func (r *Runner) worker(ctx context.Context, id string, ts *taskState) {
 		if ctx.Err() != nil {
 			return
 		}
-		r.runTask(ctx, id, ts)
+		runCtx, cancel := context.WithCancel(ctx)
+		r.mu.Lock()
+		ts.runCancel = cancel
+		r.mu.Unlock()
+		r.runTask(runCtx, id, ts)
+		r.mu.Lock()
+		ts.runCancel = nil
+		r.mu.Unlock()
+		cancel()
 	}
+}
+
+// CancelRun 取消任务当前的这一次运行（worker 保留，之后的触发照常运行），同时丢弃运行中合并的
+// 待运行触发，免得取消后立即又开始一次。被打断的目标记为 canceled，剩余目标不再开始。
+// 任务当前没有运行时返回 false。
+func (r *Runner) CancelRun(taskID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ts := r.tasks[taskID]
+	// 只看 running：worker 已取走触发但还没开始（或已结束）的窗口里不算运行中，
+	// 否则会返回成功却只丢掉了排队的触发。
+	if ts == nil || !ts.running || ts.runCancel == nil {
+		return false
+	}
+	select {
+	case <-ts.trigger:
+	default:
+	}
+	// 运行中 Confirm 登记的批准只属于被丢弃的那次触发（本次运行开始时已消费过），一并作废，
+	// 否则之后某次普通运行会跳过防护。
+	ts.confirm, ts.confirmUnknown = nil, false
+	ts.runCancel()
+	return true
 }
 
 // target 是一次运行中的单个目标。
@@ -776,10 +814,13 @@ func (r *Runner) runTask(ctx context.Context, id string, ts *taskState) {
 }
 
 // runTarget 在持有目标锁的情况下对单个目标执行一次运行，记录一条 Run 并发布事件，返回该 Run。
+// 等锁期间 ctx 被取消（停止或关闭）时不执行，直接记为 canceled。
 func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGuard bool, approved int64, ts *taskState) store.Run {
 	lock := r.repoLock(tg.lockKey)
-	lock.Lock()
-	defer lock.Unlock()
+	locked := lock.lock(ctx) == nil
+	if locked {
+		defer lock.unlock()
+	}
 
 	// 记录写入不随关闭而取消，保证运行记录完整。
 	recCtx := context.WithoutCancel(ctx)
@@ -792,16 +833,24 @@ func (r *Runner) runTarget(ctx context.Context, t store.Task, tg target, skipGua
 	}
 	run.ID = runID
 
-	if tg.kind == TargetEndpoint {
+	if !locked {
+		run.Status, run.Message = backup.StatusCanceled, "已取消"
+	} else if tg.kind == TargetEndpoint {
 		r.execMirror(ctx, t, tg, skipGuard, approved, ts, &run)
 	} else {
 		r.execBackup(ctx, t, tg, skipGuard, ts, &run)
+	}
+	if run.Status == backup.StatusCanceled && ctx.Err() != nil {
+		run.Message = "已取消" // 用户停止或关闭：错误文本只是 context canceled，对用户无信息量
 	}
 
 	fin := time.Now()
 	run.FinishedAt = &fin
 	if err := r.st.FinishRun(recCtx, run); err != nil {
 		slog.Error("runner: finish run record", "task", t.ID, "target", tg.lockKey, "err", err)
+	}
+	if _, err := r.st.PruneRuns(recCtx, t.ID, runsKeep); err != nil {
+		slog.Warn("runner: prune old runs", "task", t.ID, "err", err)
 	}
 
 	r.mu.Lock()
@@ -865,10 +914,16 @@ func (r *Runner) execMirror(ctx context.Context, t store.Task, tg target, skipGu
 		r.mu.Unlock()
 	}
 	run.Status, run.Files, run.Bytes = res.Status, res.Transferred, res.Bytes
-	if res.Err != nil {
+	run.ErrorCount, run.FailedPaths = res.ErrorCount, res.FailedPaths
+	if res.Err != nil && run.ErrorCount == 0 {
 		run.ErrorCount = 1
 	}
-	run.Message = strings.Join(messages(res.Message, res.Err), "; ")
+	if len(res.FailedPaths) > 0 {
+		// 消息已以首个逐文件错误开头；rclone 的最终错误多是连带结果（如目录时间设置失败），不再附加。
+		run.Message = res.Message
+	} else {
+		run.Message = strings.Join(messages(res.Message, res.Err), "; ")
+	}
 }
 
 // messages 返回面向用户的说明与错误文本；错误文本已包含在说明中时不重复。
@@ -967,13 +1022,29 @@ func aggregate(statuses []string) string {
 	return worst
 }
 
-// repoLock 返回目标的互斥锁：仓库 ID（备份与维护共享）或镜像目标 "endpoint:<id>:<subPath>"。
-func (r *Runner) repoLock(repoID string) *sync.Mutex {
+// targetLock 是可随 ctx 放弃等待的互斥锁（容量 1 的通道）：
+// 运行在等锁时被停止，不必等持锁的任务结束。
+type targetLock chan struct{}
+
+// lock 获取锁；ctx 先被取消时放弃并返回 ctx.Err()。
+func (l targetLock) lock(ctx context.Context) error {
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l targetLock) unlock() { <-l }
+
+// repoLock 返回目标的锁：仓库 ID（备份与维护共享）或镜像目标 "endpoint:<id>:<subPath>"。
+func (r *Runner) repoLock(repoID string) targetLock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l, ok := r.repoLocks[repoID]
 	if !ok {
-		l = &sync.Mutex{}
+		l = make(targetLock, 1)
 		r.repoLocks[repoID] = l
 	}
 	return l
@@ -1019,11 +1090,10 @@ func (r *Runner) maintainDue(ctx context.Context) {
 // runMaintenance 在持有仓库锁的情况下执行一次维护（等待该仓库上正在运行的备份结束）。
 func (r *Runner) runMaintenance(ctx context.Context, repoID string) {
 	lock := r.repoLock(repoID)
-	lock.Lock()
-	defer lock.Unlock()
-	if ctx.Err() != nil {
+	if lock.lock(ctx) != nil {
 		return
 	}
+	defer lock.unlock()
 	if err := r.maintain(ctx, repoID); err != nil && ctx.Err() == nil {
 		slog.Error("runner: maintenance", "repo", repoID, "err", err)
 	}

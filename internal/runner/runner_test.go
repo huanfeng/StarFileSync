@@ -696,6 +696,8 @@ func TestRunner_ConfirmBypassesOnce(t *testing.T) {
 	if runs := runsOf(t, st, "t1"); runs[0].Status != backup.StatusBlocked {
 		t.Fatalf("run 1 status = %q, want blocked", runs[0].Status)
 	}
+	// 记录写完后 runTask 才置 blocked 状态。
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "t1"); return s.Blocked })
 	if err := r.Confirm("t1"); err != nil {
 		t.Fatal(err)
 	}
@@ -736,6 +738,7 @@ func TestRunner_ConfirmBindsToBlockedTargets(t *testing.T) {
 	r.Start(rctx)
 	r.Trigger("m1")
 	waitFor(t, "run 1", func() bool { return finishedRuns(t, st, "m1") == 2 })
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "m1"); return s.Blocked })
 	if err := r.Confirm("m1"); err != nil {
 		t.Fatal(err)
 	}
@@ -1225,5 +1228,240 @@ func TestRunner_LastMessagePrefersFailedTarget(t *testing.T) {
 	waitFor(t, "done", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
 	if s, _ := statusOf(r, "t1"); s.LastMessage != "目标不可写" {
 		t.Errorf("LastMessage = %q, want 失败目标的消息", s.LastMessage)
+	}
+}
+
+// 镜像的逐文件错误（数量、路径、首个错误）写入运行记录；已有逐文件错误时不再附加 rclone 的最终错误。
+func TestRunner_MirrorRecordsPerFileErrors(t *testing.T) {
+	st := openStore(t)
+	putEndpoint(t, st, "e1", "盘一")
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true,
+		MirrorTargets: []store.MirrorTarget{{EndpointID: "e1"}}})
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	msg := "镜像失败：3001 个错误，例如 bad/u0001.dat: permission denied"
+	r.mirrorExec = func(context.Context, store.Task, store.MirrorTarget, bool, int64, func(mirror.Progress)) mirror.Result {
+		return mirror.Result{Status: mirror.StatusFailed, ErrorCount: 3001, FailedPaths: []string{"bad/u0001.dat", "bad/u0002.dat"},
+			Message: msg, Err: errors.New("镜像失败：failed to set directory modtime")}
+	}
+	r.Start(rctx)
+	r.Trigger("m1")
+	waitFor(t, "finished run", func() bool { return finishedRuns(t, st, "m1") == 1 })
+	run := runsOf(t, st, "m1")[0]
+	if run.Status != "failed" || run.ErrorCount != 3001 || len(run.FailedPaths) != 2 || run.FailedPaths[0] != "bad/u0001.dat" {
+		t.Errorf("run = %+v", run)
+	}
+	if run.Message != msg {
+		t.Errorf("message = %q, want %q", run.Message, msg)
+	}
+}
+
+// 每条运行记录结束后裁剪该任务的旧记录，只保留最新 runsKeep 条。
+func TestRunner_PrunesOldRuns(t *testing.T) {
+	old := runsKeep
+	runsKeep = 3
+	t.Cleanup(func() { runsKeep = old })
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		calls.Add(1)
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	for i := 1; i <= 5; i++ {
+		r.Trigger("t1")
+		// running 在记录写完并裁剪后才清除。
+		waitFor(t, fmt.Sprintf("run %d finished", i), func() bool {
+			s, _ := statusOf(r, "t1")
+			return calls.Load() == int32(i) && !s.Running
+		})
+	}
+	if n := len(runsOf(t, st, "t1")); n != 3 {
+		t.Errorf("runs = %d, want 3", n)
+	}
+}
+
+// CancelRun 只取消当前这次运行：记录为 canceled/「已取消」，丢弃合并的待运行触发，worker 继续可用。
+func TestRunner_CancelRunBackup(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1", "r2"}, Enabled: true})
+	started := make(chan struct{}, 10)
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, _ store.Task, _ string, _ backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		if calls.Add(1) > 1 {
+			return backup.Result{Status: backup.StatusSuccess}
+		}
+		started <- struct{}{}
+		<-ctx.Done()
+		return backup.Result{Status: backup.StatusCanceled, Err: ctx.Err()}
+	})
+	r.Start(rctx)
+	if r.CancelRun("t1") {
+		t.Error("CancelRun on idle task = true, want false")
+	}
+	if r.CancelRun("nope") {
+		t.Error("CancelRun on unknown task = true, want false")
+	}
+	r.Trigger("t1")
+	<-started
+	r.Trigger("t1") // 合并为一次待运行
+	if s, _ := statusOf(r, "t1"); !s.Pending {
+		t.Fatalf("status = %+v, want pending", s)
+	}
+	if !r.CancelRun("t1") {
+		t.Fatal("CancelRun while running = false, want true")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && s.LastStatus != "" })
+	time.Sleep(50 * time.Millisecond) // 待运行触发若未丢弃，这里会开始新一次运行
+	runs := runsOf(t, st, "t1")
+	if len(runs) != 1 || runs[0].Status != backup.StatusCanceled || runs[0].Message != "已取消" {
+		t.Fatalf("runs = %+v, want one canceled 已取消 (r2 not started, pending dropped)", runs)
+	}
+	if s, _ := statusOf(r, "t1"); s.Pending || s.LastStatus != backup.StatusCanceled || calls.Load() != 1 {
+		t.Errorf("status = %+v calls = %d", s, calls.Load())
+	}
+
+	// worker 仍在：再次触发照常运行。
+	r.Trigger("t1")
+	waitFor(t, "next run (r1 + r2)", func() bool { return finishedRuns(t, st, "t1") == 3 })
+}
+
+func TestRunner_CancelRunMirror(t *testing.T) {
+	st := openStore(t)
+	putEndpoint(t, st, "e1", "盘一")
+	putEndpoint(t, st, "e2", "盘二")
+	putTask(t, st, store.Task{ID: "m1", Mode: store.ModeMirror, Enabled: true,
+		MirrorTargets: []store.MirrorTarget{{EndpointID: "e1"}, {EndpointID: "e2"}}})
+	started := make(chan struct{}, 10)
+	var calls atomic.Int32
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(ctx context.Context, _ store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		calls.Add(1)
+		started <- struct{}{}
+		<-ctx.Done()
+		return mirror.Result{Status: mirror.StatusCanceled, Message: "已取消", Err: ctx.Err()}
+	}
+	r.Start(rctx)
+	r.Trigger("m1")
+	<-started
+	if !r.CancelRun("m1") {
+		t.Fatal("CancelRun = false")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "m1"); return !s.Running && s.LastStatus != "" })
+	runs := runsOf(t, st, "m1")
+	if len(runs) != 1 || runs[0].Status != mirror.StatusCanceled || runs[0].Message != "已取消" || calls.Load() != 1 {
+		t.Fatalf("runs = %+v calls = %d, want one canceled (e2 not started)", runs, calls.Load())
+	}
+}
+
+// 等待目标锁时停止：不必等持锁的任务结束，立即记一条 canceled「已取消」。
+func TestRunner_CancelWhileWaitingForTargetLock(t *testing.T) {
+	st := openStore(t)
+	same := []store.MirrorTarget{{EndpointID: "e1", SubPath: "x"}}
+	putTask(t, st, store.Task{ID: "a", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	putTask(t, st, store.Task{ID: "b", Mode: store.ModeMirror, Enabled: true, MirrorTargets: same})
+	started := make(chan string, 3)
+	release := make(chan struct{})
+	defer close(release)
+	r, rctx := newTestRunner(t, st, time.Now, success)
+	r.mirrorExec = func(_ context.Context, tk store.Task, _ store.MirrorTarget, _ bool, _ int64, _ func(mirror.Progress)) mirror.Result {
+		started <- tk.ID
+		<-release
+		return mirror.Result{Status: mirror.StatusSuccess}
+	}
+	r.Start(rctx)
+	r.Trigger("a")
+	<-started
+	r.Trigger("b")
+	waitFor(t, "b waiting", func() bool { s, _ := statusOf(r, "b"); return s.Running })
+	if !r.CancelRun("b") {
+		t.Fatal("CancelRun(b) = false")
+	}
+	waitFor(t, "b canceled", func() bool { s, _ := statusOf(r, "b"); return !s.Running })
+	runs := runsOf(t, st, "b")
+	if len(runs) != 1 || runs[0].Status != mirror.StatusCanceled || runs[0].Message != "已取消" {
+		t.Fatalf("b runs = %+v, want one canceled 已取消", runs)
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("%s started its exec", id)
+	default:
+	}
+}
+
+// worker 已取走触发但运行尚未开始（或已结束、尚未清理）时 running 为 false：
+// 此时不算「正在运行」，CancelRun 返回 false，也不丢弃排队的触发。
+func TestRunner_CancelRunRequiresRunning(t *testing.T) {
+	st := openStore(t)
+	r := New(st, nil, time.Now)
+	canceled := false
+	r.mu.Lock()
+	ts := r.stateLocked("t1")
+	ts.runCancel = func() { canceled = true }
+	ts.trigger <- struct{}{}
+	r.mu.Unlock()
+	if r.CancelRun("t1") {
+		t.Error("CancelRun = true while not running")
+	}
+	if canceled || len(ts.trigger) != 1 {
+		t.Errorf("canceled = %v, pending triggers = %d; want false, 1", canceled, len(ts.trigger))
+	}
+}
+
+// 运行中 Confirm 登记的批准随被丢弃的触发一起作废：否则之后某次普通运行会跳过防护。
+func TestRunner_CancelRunDropsPendingConfirm(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	started := make(chan struct{}, 10)
+	var mu sync.Mutex
+	var skips []bool
+	r, rctx := newTestRunner(t, st, time.Now, func(ctx context.Context, _ store.Task, _ string, opt backup.RunOptions, _ func(backup.Progress)) backup.Result {
+		mu.Lock()
+		skips = append(skips, opt.SkipGuard)
+		n := len(skips)
+		mu.Unlock()
+		switch n {
+		case 1:
+			return backup.Result{Status: backup.StatusBlocked, Message: "文件数骤降"}
+		case 2:
+			started <- struct{}{}
+			<-ctx.Done()
+			return backup.Result{Status: backup.StatusCanceled, Err: ctx.Err()}
+		}
+		return backup.Result{Status: backup.StatusSuccess}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "blocked", func() bool { s, _ := statusOf(r, "t1"); return s.Blocked && !s.Running })
+	r.Trigger("t1")
+	<-started
+	if err := r.Confirm("t1"); err != nil { // 运行中确认：批准与触发都在排队
+		t.Fatal(err)
+	}
+	if !r.CancelRun("t1") {
+		t.Fatal("CancelRun = false")
+	}
+	waitFor(t, "idle", func() bool { s, _ := statusOf(r, "t1"); return !s.Running && finishedRuns(t, st, "t1") == 2 })
+	r.Trigger("t1")
+	waitFor(t, "run 3", func() bool { return finishedRuns(t, st, "t1") == 3 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(skips) != 3 || skips[2] {
+		t.Errorf("skips = %v, want run 3 not skipping the guard", skips)
+	}
+}
+
+// 只有 ctx 被取消（停止或关闭）时才把消息统一为「已取消」；执行器自行返回的 canceled 保留原消息。
+func TestRunner_CanceledMessageKeptWithoutCtxCancel(t *testing.T) {
+	st := openStore(t)
+	putTask(t, st, store.Task{ID: "t1", TargetRepoIDs: []string{"r1"}, Enabled: true})
+	r, rctx := newTestRunner(t, st, time.Now, func(context.Context, store.Task, string, backup.RunOptions, func(backup.Progress)) backup.Result {
+		return backup.Result{Status: backup.StatusCanceled, Err: errors.New("backup: upload canceled: snapshot source vanished")}
+	})
+	r.Start(rctx)
+	r.Trigger("t1")
+	waitFor(t, "run", func() bool { return finishedRuns(t, st, "t1") == 1 })
+	if m := runsOf(t, st, "t1")[0].Message; m != "backup: upload canceled: snapshot source vanished" {
+		t.Errorf("message = %q", m)
 	}
 }

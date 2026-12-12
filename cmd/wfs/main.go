@@ -18,6 +18,7 @@ import (
 	"github.com/huanfeng/wind-filesync/internal/api"
 	"github.com/huanfeng/wind-filesync/internal/blobstore"
 	"github.com/huanfeng/wind-filesync/internal/config"
+	"github.com/huanfeng/wind-filesync/internal/mirror"
 	"github.com/huanfeng/wind-filesync/internal/notify"
 	"github.com/huanfeng/wind-filesync/internal/repomgr"
 	"github.com/huanfeng/wind-filesync/internal/runner"
@@ -64,6 +65,8 @@ func run() error {
 	cfg.NodeName = name
 
 	blobstore.Register(st.GetEndpoint)
+	// 镜像失败时记录逐文件错误（FailedPaths 与首个错误）；日志输出格式不变。
+	mirror.InstallErrorCapture()
 	mgr := repomgr.New(cfg, st)
 
 	// 先占端口：端口冲突时直接退出，不启动调度（否则到期任务会被启动后立即取消）。

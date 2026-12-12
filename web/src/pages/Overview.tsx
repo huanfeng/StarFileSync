@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Archive, FolderSearch, Pause, Play, PlayCircle, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
+import { Archive, FolderSearch, Pause, Play, PlayCircle, Plus, RefreshCw, Square, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, type Task, type TaskStatus } from '../api'
@@ -31,6 +31,25 @@ export function Overview() {
   const pause = usePause()
   const paused = pause.data?.paused ?? false
   const [busy, setBusy] = useState(false)
+  // 已请求停止的任务：保持「停止」禁用直到运行结束（否则再点会得到 409）
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
+  // 每次拿到新状态时（渲染期间调整，见 React「根据 props 调整 state」）移除已不在运行的任务
+  const [seenStatus, setSeenStatus] = useState(status.data)
+  if (status.data !== seenStatus) {
+    setSeenStatus(status.data)
+    if (stopping.size > 0) {
+      const still = [...stopping].filter((id) => status.data?.some((s) => s.taskId === id && s.running))
+      if (still.length !== stopping.size) setStopping(new Set(still))
+    }
+  }
+
+  function unmarkStopping(id: string) {
+    setStopping((s) => {
+      const n = new Set(s)
+      n.delete(id)
+      return n
+    })
+  }
 
   const refreshStatus = () => qc.invalidateQueries({ queryKey: qk.status })
 
@@ -67,6 +86,30 @@ export function Overview() {
       toast.error(`无法运行全部任务：${(e as Error).message}`)
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function stop(t: Task) {
+    const ok = await confirm({
+      title: `确定停止「${t.name}」的本次运行？`,
+      description:
+        t.mode === 'mirror'
+          ? '已复制到目标的文件会保留，下次运行会继续。'
+          : '已传输的内容会保留，下次运行会继续。',
+      confirmText: '停止',
+      danger: true,
+    })
+    if (!ok) return
+    setStopping((s) => new Set(s).add(t.id))
+    try {
+      await api.cancelTask(t.id)
+      toast.success('已请求停止')
+    } catch (e) {
+      // 409：运行已结束
+      toast.error(`无法停止「${t.name}」：${(e as Error).message}`)
+      unmarkStopping(t.id)
+    } finally {
+      void refreshStatus()
     }
   }
 
@@ -141,7 +184,9 @@ export function Overview() {
               key={t.id}
               task={t}
               st={status.data?.find((s) => s.taskId === t.id)}
+              stopping={stopping.has(t.id)}
               onRun={() => run(t)}
+              onStop={() => stop(t)}
               onConfirm={(msg) => confirmRun(t, msg)}
             />
           ))}
@@ -154,12 +199,16 @@ export function Overview() {
 function TaskRow({
   task: t,
   st,
+  stopping,
   onRun,
+  onStop,
   onConfirm,
 }: {
   task: Task
   st: TaskStatus | undefined
+  stopping: boolean
   onRun(): void
+  onStop(): void
   onConfirm(message: string): void
 }) {
   const running = st?.running ?? false
@@ -180,6 +229,12 @@ function TaskRow({
                 <FolderSearch className="size-4" />
                 浏览版本
               </Link>
+            </Button>
+          )}
+          {running && (
+            <Button size="sm" disabled={stopping} onClick={onStop}>
+              <Square className="size-3.5" />
+              停止
             </Button>
           )}
           <Button size="sm" variant="primary" disabled={running} onClick={onRun}>
