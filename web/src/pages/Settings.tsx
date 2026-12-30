@@ -1,18 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { Button, Card, Field, Input, setTheme, TopBar, useTheme, type ThemeMode } from '@star/ui'
 import { api, ApiError } from '../api'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { Field } from '../components/ui/field'
-import { Input } from '../components/ui/input'
-import { getTheme, setTheme, subscribeTheme, type Theme } from '../lib/theme'
+import { FormField } from '../components/FormField'
 import { qk, useInfo } from '../lib/queries'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Card className="p-4">
-      <h2 className="mb-3 text-sm font-semibold">{title}</h2>
+    <Card className="p-5">
+      <h2 className="mb-4 font-semibold">{title}</h2>
       <div className="flex flex-col gap-3">{children}</div>
     </Card>
   )
@@ -50,23 +47,23 @@ function PasswordCard() {
 
   return (
     <Section title="修改密码">
-      <form onSubmit={submit} className="flex max-w-sm flex-col gap-3">
+      <form onSubmit={submit} className="flex max-w-sm flex-col gap-4">
         <Field label="原密码">
           <Input type="password" autoComplete="current-password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} />
         </Field>
         <Field label="新密码" hint="至少 8 位">
           <Input type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
         </Field>
-        <Field label="确认新密码" error={mismatch ? '两次输入的新密码不一致' : undefined}>
+        <FormField label="确认新密码" error={mismatch ? '两次输入的新密码不一致' : undefined}>
           <Input type="password" autoComplete="new-password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} />
-        </Field>
+        </FormField>
         {err && (
           <p role="alert" className="text-xs text-danger">
             {err}
           </p>
         )}
         <div>
-          <Button type="submit" disabled={!canSubmit}>
+          <Button type="submit" loading={busy} disabled={!canSubmit}>
             修改密码
           </Button>
         </div>
@@ -104,12 +101,12 @@ function NodeNameCard({ current }: { current: string | undefined }) {
 
   return (
     <Section title="节点名称">
-      <form onSubmit={save} className="flex max-w-sm flex-col gap-3">
-        <Field label="节点名称" hint="对已连接的备份库不生效" error={err}>
+      <form onSubmit={save} className="flex max-w-sm flex-col gap-4">
+        <FormField label="节点名称" hint="对已连接的备份库不生效" error={err}>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
+        </FormField>
         <div>
-          <Button type="submit" disabled={busy || name.trim() === ''}>
+          <Button type="submit" loading={busy} disabled={name.trim() === ''}>
             保存
           </Button>
         </div>
@@ -118,7 +115,7 @@ function NodeNameCard({ current }: { current: string | undefined }) {
   )
 }
 
-const themeOptions: { value: Theme; label: string }[] = [
+const themeOptions: { value: ThemeMode; label: string }[] = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
@@ -126,16 +123,13 @@ const themeOptions: { value: Theme; label: string }[] = [
 
 /** 外观：选中立即生效 */
 function AppearanceCard() {
-  const theme = useSyncExternalStore(subscribeTheme, getTheme)
-  function choose(t: Theme) {
-    setTheme(t)
-  }
+  const theme = useTheme()
   return (
     <Section title="外观">
       <div role="radiogroup" aria-label="主题" className="flex gap-4">
         {themeOptions.map((o) => (
           <label key={o.value} className="flex cursor-pointer items-center gap-1.5 text-sm">
-            <input type="radio" name="theme" checked={theme === o.value} onChange={() => choose(o.value)} />
+            <input type="radio" name="theme" checked={theme === o.value} onChange={() => setTheme(o.value)} />
             {o.label}
           </label>
         ))}
@@ -175,7 +169,7 @@ export function Settings() {
   const { data } = useInfo()
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-lg font-semibold">系统设置</h1>
+      <TopBar title="系统设置" />
       <PasswordCard />
       {/* info 加载后（或节点名变化后）按 key 重建，输入框取到最新值 */}
       <NodeNameCard key={data?.nodeName ?? ''} current={data?.nodeName} />

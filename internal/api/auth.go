@@ -13,11 +13,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 const (
-	cookieName     = "wfs_session"
+	cookieName     = "starfilesync_session"
 	sessionTTL     = 7 * 24 * time.Hour  // 不保持登录
 	rememberTTL    = 30 * 24 * time.Hour // 保持登录
 	adminHashKey   = "admin_hash"

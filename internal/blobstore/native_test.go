@@ -6,7 +6,7 @@ import (
 
 	"github.com/kopia/kopia/repo/blob/s3"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 func TestS3OptionsFor(t *testing.T) {

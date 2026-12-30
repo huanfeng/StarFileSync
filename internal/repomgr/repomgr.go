@@ -21,10 +21,10 @@ import (
 	"github.com/kopia/kopia/repo/maintenance"
 	"github.com/kopia/kopia/snapshot/policy"
 
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // ErrRepoExists 表示目标位置已经有 kopia 仓库；应改用 Connect。
@@ -32,9 +32,9 @@ var ErrRepoExists = errors.New("repository already exists at target; use connect
 
 const (
 	// kopiaUsername 是所有快照记录的用户名（全局约束）。
-	kopiaUsername = "wfs"
+	kopiaUsername = "starfilesync"
 	// defaultHostname 用于节点名为空的情况。
-	defaultHostname = "wfs"
+	defaultHostname = "starfilesync"
 
 	// 本地缓存上限（软限制）。
 	contentCacheBytes  = 1 << 30
@@ -85,7 +85,7 @@ func (m *Manager) currentNodeName() string {
 // 备份默认永久保留（裁定 R8）：KeepLatest 设为 math.MaxInt32，其余 Keep* 显式设为 0。
 // 显式值会覆盖 kopia 内置的默认保留规则（latest 10 / daily 7 …），因此即使用户直接用官方
 // kopia CLI 执行 snapshot create（会自动 expire），也不会删除任何快照。
-// wfs 不依赖此全局策略保护自己的快照：每次备份前都把任务保留设置写成源目录级策略
+// starfilesync 不依赖此全局策略保护自己的快照：每次备份前都把任务保留设置写成源目录级策略
 // （未设置时为显式永久保留，见 backup.taskRetention），因此连接 kopia CLI 建的仓库也安全。
 func DefaultGlobalPolicy() *policy.Policy {
 	return &policy.Policy{
@@ -113,7 +113,7 @@ func optInt(v int) *policy.OptionalInt {
 	return &o
 }
 
-// Create 在 r 指定的端点/子路径上初始化新仓库，连接、写入默认全局策略与维护参数（属主 wfs@<节点名>）并保存到 store（Maintainer=true）。
+// Create 在 r 指定的端点/子路径上初始化新仓库，连接、写入默认全局策略与维护参数（属主 starfilesync@<节点名>）并保存到 store（Maintainer=true）。
 // r.ID 为空时自动生成。目标已有仓库时返回 ErrRepoExists，且不改动目标的任何数据。
 //
 // 初始化成功但后续步骤失败时，不删除远端数据（只清理本地配置），返回错误；用户可稍后用 Connect 连接。
@@ -314,12 +314,12 @@ func (m *Manager) writeRepoDefaults(ctx context.Context, cfgFile, password strin
 	}
 	defer rep.Close(ctx)
 	//nolint:wrapcheck
-	return repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "wfs:init-repository"},
+	return repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "starfilesync:init-repository"},
 		func(ctx context.Context, w repo.RepositoryWriter) error {
 			if err := policy.SetPolicy(ctx, w, policy.GlobalPolicySourceInfo, DefaultGlobalPolicy()); err != nil {
 				return fmt.Errorf("set global policy: %w", err)
 			}
-			// 与 `kopia repo create` 相同：维护属主设为本客户端（wfs@<节点名>）。
+			// 与 `kopia repo create` 相同：维护属主设为本客户端（starfilesync@<节点名>）。
 			// 属主为空时 kopia 自动维护会静默跳过；已有维护参数时官方 CLI 也不会改写属主。
 			p := maintenance.DefaultParams()
 			p.Owner = w.ClientOptions().UsernameAtHost()
@@ -332,8 +332,8 @@ func (m *Manager) writeRepoDefaults(ctx context.Context, cfgFile, password strin
 
 // GlobalRetentionIsForever 报告仓库全局策略（叠加 kopia 内置默认保留后）是否永久保留。
 //
-// wfs 创建的仓库总是 true；kopia CLI 创建、或用户用 CLI 改过全局策略的仓库可能是 false。
-// 为 false 时 wfs 任务仍按任务设置保留（每次运行前写入源目录级策略），但其他来源会按全局策略过期。
+// starfilesync 创建的仓库总是 true；kopia CLI 创建、或用户用 CLI 改过全局策略的仓库可能是 false。
+// 为 false 时 starfilesync 任务仍按任务设置保留（每次运行前写入源目录级策略），但其他来源会按全局策略过期。
 func (m *Manager) GlobalRetentionIsForever(ctx context.Context, repoID string) (bool, error) {
 	rep, err := m.Open(ctx, repoID)
 	if err != nil {

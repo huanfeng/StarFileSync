@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/mirror"
-	"github.com/huanfeng/wind-filesync/internal/schedule"
-	"github.com/huanfeng/wind-filesync/internal/store"
-	"github.com/huanfeng/wind-filesync/internal/watch"
+	"github.com/huanfeng/starfilesync/internal/backup"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/mirror"
+	"github.com/huanfeng/starfilesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/watch"
 )
 
 // fakeClock 是可手动推进的时钟。
@@ -43,7 +43,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "wfs.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "starfilesync.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -74,6 +74,7 @@ func newTestRunner(t *testing.T, st *store.Store, now func() time.Time, exec exe
 	r.exec = exec
 	r.retain = func(context.Context, store.Task, string) (int, error) { return 0, nil }
 	r.maintain = func(context.Context, string) error { return nil }
+	r.verify = func(context.Context, string) (backup.VerifyResult, error) { return backup.VerifyResult{}, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
@@ -384,6 +385,7 @@ func TestRunner_CancelStopsRunningBackup(t *testing.T) {
 	}
 	r.retain = func(context.Context, store.Task, string) (int, error) { retained.Add(1); return 0, nil }
 	r.maintain = func(context.Context, string) error { return nil }
+	r.verify = func(context.Context, string) (backup.VerifyResult, error) { return backup.VerifyResult{}, nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Start(ctx)
 	r.Trigger("t1")

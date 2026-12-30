@@ -5,12 +5,13 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/huanfeng/wind-filesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/schedule"
 )
 
 // Retention 是快照保留策略；任务的 Retention 为 nil 表示永久保留。
 type Retention struct {
 	KeepLatest  int `json:"keep_latest"`
+	KeepHourly  int `json:"keep_hourly"`
 	KeepDaily   int `json:"keep_daily"`
 	KeepWeekly  int `json:"keep_weekly"`
 	KeepMonthly int `json:"keep_monthly"`
@@ -50,9 +51,12 @@ func (o MirrorOptions) WithDefaults() MirrorOptions {
 
 // Task 是一个备份或镜像任务。
 type Task struct {
-	ID            string        `json:"id"`
-	Name          string        `json:"name"`
-	SourcePath    string        `json:"source_path"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	SourcePath string `json:"source_path"`
+	// SourcePaths 非空时为多源任务：若干本机目录或文件备份进同一份快照，此时 SourcePath 与
+	// SourceEndpointID 为空。只用于备份模式。
+	SourcePaths   []string      `json:"source_paths"`
 	TargetRepoIDs []string      `json:"target_repo_ids"`
 	Schedule      schedule.Spec `json:"schedule"`
 	Excludes      []string      `json:"excludes"` // gitignore 风格
@@ -68,14 +72,14 @@ type Task struct {
 }
 
 const taskCols = `id, name, source_path, target_repo_ids, schedule, excludes, retention, enabled,
-	mode, source_endpoint_id, mirror_targets, mirror_options, watch`
+	mode, source_endpoint_id, mirror_targets, mirror_options, watch, source_paths`
 
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	var targets, sched, excl, ret, mode, mt, mo string
+	var targets, sched, excl, ret, mode, mt, mo, sps string
 	var en, watch int
 	if err := sc.Scan(&t.ID, &t.Name, &t.SourcePath, &targets, &sched, &excl, &ret, &en,
-		&mode, &t.SourceEndpointID, &mt, &mo, &watch); err != nil {
+		&mode, &t.SourceEndpointID, &mt, &mo, &watch, &sps); err != nil {
 		return t, err
 	}
 	t.Enabled = en != 0
@@ -83,6 +87,12 @@ func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	t.Mode = Mode(mode)
 	if t.Mode == "" {
 		t.Mode = ModeBackup
+	}
+	if err := fromJSON(sps, &t.SourcePaths); err != nil {
+		return t, err
+	}
+	if len(t.SourcePaths) == 0 {
+		t.SourcePaths = nil // 与未设置等价
 	}
 	if err := fromJSON(mt, &t.MirrorTargets); err != nil {
 		return t, err
@@ -111,15 +121,16 @@ func (s *Store) PutTask(ctx context.Context, t Task) error {
 	if t.Mode == "" {
 		t.Mode = ModeBackup
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, source_path=excluded.source_path,
 		target_repo_ids=excluded.target_repo_ids, schedule=excluded.schedule,
 		excludes=excluded.excludes, retention=excluded.retention, enabled=excluded.enabled,
 		mode=excluded.mode, source_endpoint_id=excluded.source_endpoint_id,
-		mirror_targets=excluded.mirror_targets, mirror_options=excluded.mirror_options, watch=excluded.watch`,
+		mirror_targets=excluded.mirror_targets, mirror_options=excluded.mirror_options, watch=excluded.watch,
+		source_paths=excluded.source_paths`,
 		t.ID, t.Name, t.SourcePath, toJSON(t.TargetRepoIDs), toJSON(t.Schedule),
 		toJSON(t.Excludes), toJSON(t.Retention), boolInt(t.Enabled),
-		string(t.Mode), t.SourceEndpointID, toJSON(nonNilTargets(t.MirrorTargets)), toJSON(t.Mirror), boolInt(t.Watch))
+		string(t.Mode), t.SourceEndpointID, toJSON(nonNilTargets(t.MirrorTargets)), toJSON(t.Mirror), boolInt(t.Watch), toJSON(append([]string{}, t.SourcePaths...)))
 	return err
 }
 

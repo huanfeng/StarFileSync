@@ -20,7 +20,7 @@ import (
 )
 
 // trashDir 是镜像回收站目录名，其下的变化永远忽略。
-const trashDir = ".wfs-trash"
+const trashDir = ".starfilesync-trash"
 
 // maxWaitFactor：持续有变化时，最迟在 debounce*maxWaitFactor 后也要触发一次，避免永远不触发。
 const maxWaitFactor = 10

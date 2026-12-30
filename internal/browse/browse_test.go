@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/backup"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 var curStore atomic.Pointer[store.Store]
@@ -43,7 +43,7 @@ func newManager(t *testing.T) *repomgr.Manager {
 	t.Helper()
 	ctx := context.Background()
 	cfg := config.Config{DataDir: t.TempDir(), NodeName: "node-t"}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "wfs.db"))
+	st, err := store.Open(filepath.Join(cfg.DataDir, "starfilesync.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN source_paths TEXT NOT NULL DEFAULT '[]';

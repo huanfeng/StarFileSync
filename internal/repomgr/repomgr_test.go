@@ -18,10 +18,10 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // curStore 是当前测试使用的 store；blobstore 只能注册一次 resolver，经它间接取端点。
@@ -48,7 +48,7 @@ type env struct {
 func newEnv(t *testing.T, nodeName string) *env {
 	t.Helper()
 	cfg := config.Config{DataDir: t.TempDir(), NodeName: nodeName}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "wfs.db"))
+	st, err := store.Open(filepath.Join(cfg.DataDir, "starfilesync.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -90,8 +90,8 @@ func TestCreate_ThenOpen(t *testing.T) {
 	defer rep.Close(ctx)
 
 	co := rep.ClientOptions()
-	if co.Username != "wfs" {
-		t.Errorf("Username = %q, want wfs", co.Username)
+	if co.Username != "starfilesync" {
+		t.Errorf("Username = %q, want starfilesync", co.Username)
 	}
 	if co.Hostname != "node-a" {
 		t.Errorf("Hostname = %q, want node-a", co.Hostname)
@@ -109,7 +109,7 @@ func TestCreate_ThenOpen(t *testing.T) {
 	}
 }
 
-func TestCreate_EmptyNodeNameUsesWfsHostname(t *testing.T) {
+func TestCreate_EmptyNodeNameUsesStarFileSyncHostname(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "")
 	if err := e.m.Create(ctx, testRepo("r1", "pw")); err != nil {
@@ -120,8 +120,8 @@ func TestCreate_EmptyNodeNameUsesWfsHostname(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer rep.Close(ctx)
-	if h := rep.ClientOptions().Hostname; h != "wfs" {
-		t.Errorf("Hostname = %q, want wfs", h)
+	if h := rep.ClientOptions().Hostname; h != "starfilesync" {
+		t.Errorf("Hostname = %q, want starfilesync", h)
 	}
 }
 
@@ -144,7 +144,7 @@ func TestCreate_WritesDefaultGlobalPolicy(t *testing.T) {
 		t.Errorf("stored compression policy = %+v", pol.CompressionPolicy)
 	}
 	// 仓库里的有效策略（与 kopia 内置默认值合并后）必须是"永久保留"。
-	eff, _, _, err := policy.GetEffectivePolicy(ctx, rep, snapshot.SourceInfo{Host: "n", UserName: "wfs", Path: "/data"})
+	eff, _, _, err := policy.GetEffectivePolicy(ctx, rep, snapshot.SourceInfo{Host: "n", UserName: "starfilesync", Path: "/data"})
 	if err != nil {
 		t.Fatalf("GetEffectivePolicy: %v", err)
 	}
@@ -170,8 +170,8 @@ func TestCreate_SetsMaintenanceOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetParams: %v", err)
 	}
-	if p.Owner != "wfs@node-a" {
-		t.Errorf("maintenance Owner = %q, want wfs@node-a", p.Owner)
+	if p.Owner != "starfilesync@node-a" {
+		t.Errorf("maintenance Owner = %q, want starfilesync@node-a", p.Owner)
 	}
 	if !p.QuickCycle.Enabled || !p.FullCycle.Enabled {
 		t.Errorf("maintenance cycles must use kopia defaults (enabled): %+v", p)
@@ -198,7 +198,7 @@ func TestConnect_DoesNotTakeMaintenanceOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetParams: %v", err)
 	}
-	if p.Owner != "wfs@node-a" {
+	if p.Owner != "starfilesync@node-a" {
 		t.Errorf("Connect changed maintenance Owner to %q", p.Owner)
 	}
 }
@@ -351,7 +351,7 @@ func TestConnect_ExistingRepo(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer rep.Close(ctx)
-	if rep.ClientOptions().Username != "wfs" {
+	if rep.ClientOptions().Username != "starfilesync" {
 		t.Errorf("Username = %q", rep.ClientOptions().Username)
 	}
 }

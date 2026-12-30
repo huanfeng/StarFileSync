@@ -1,4 +1,4 @@
-import { Badge } from './ui/badge'
+import { Badge } from '@star/ui'
 
 type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'accent'
 

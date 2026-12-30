@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 const (

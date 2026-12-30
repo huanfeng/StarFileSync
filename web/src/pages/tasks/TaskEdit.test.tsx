@@ -4,8 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Endpoint, type Repo, type Task } from '../../api'
-import { ConfirmProvider } from '../../components/ui/confirm'
-import { TooltipProvider } from '../../components/ui/tooltip'
 import { selectOption } from '../../test-utils'
 import { TaskEdit } from './TaskEdit'
 import { TaskList } from './TaskList'
@@ -15,7 +13,7 @@ const endpoints: Endpoint[] = [
   { id: 'e2', name: 'NAS', kind: 'webdav', path: '/', params: {}, secrets: {} },
 ]
 const repos: Repo[] = [
-  { id: 'r1', name: '仓库1', endpointId: 'e1', subPath: 'wfs-backup', maintainer: true, createdAt: '', retentionWarning: false },
+  { id: 'r1', name: '仓库1', endpointId: 'e1', subPath: 'starfilesync-backup', maintainer: true, createdAt: '', retentionWarning: false },
   { id: 'r2', name: '仓库2', endpointId: 'e2', subPath: 'kopia', maintainer: true, createdAt: '', retentionWarning: false },
 ]
 const mirrorTask: Task = {
@@ -46,18 +44,14 @@ function renderAt(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
-      <TooltipProvider>
-        <ConfirmProvider>
-          <MemoryRouter initialEntries={[path]}>
-            <Routes>
-              <Route path="/tasks" element={<TaskList />} />
-              <Route path="/tasks/:id" element={<TaskEdit />} />
-              <Route path="*" element={<div />} />
-            </Routes>
-            <Where />
-          </MemoryRouter>
-        </ConfirmProvider>
-      </TooltipProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/tasks" element={<TaskList />} />
+          <Route path="/tasks/:id" element={<TaskEdit />} />
+          <Route path="*" element={<div />} />
+        </Routes>
+        <Where />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }

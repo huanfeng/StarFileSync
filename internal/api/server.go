@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/browse"
-	"github.com/huanfeng/wind-filesync/internal/notify"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/browse"
+	"github.com/huanfeng/starfilesync/internal/notify"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 const maxBodyBytes = 1 << 20
@@ -88,6 +88,7 @@ func (s *Server) routes() {
 	priv("POST /api/repos", s.createRepo)
 	priv("DELETE /api/repos/{id}", s.deleteRepo)
 	priv("GET /api/repos/{id}/recovery", s.recovery)
+	priv("POST /api/repos/{id}/verify", s.verifyRepo)
 
 	priv("GET /api/tasks", s.listTasks)
 	priv("POST /api/tasks", s.createTask)

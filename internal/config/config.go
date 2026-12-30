@@ -1,4 +1,4 @@
-// Package config 负责加载 wfs 的运行配置（命令行参数 + 环境变量）。
+// Package config 负责加载 starfilesync 的运行配置（命令行参数 + 环境变量）。
 package config
 
 import (
@@ -13,16 +13,16 @@ const (
 	dockerDataDir = "/data"
 )
 
-// Config 是 wfs 的运行配置。
+// Config 是 starfilesync 的运行配置。
 type Config struct {
 	DataDir  string
 	Listen   string
 	NodeName string
 }
 
-// Load 解析命令行参数；getenv 注入环境变量读取（仅 WFS_IN_DOCKER=1 用于判断 Docker）。
+// Load 解析命令行参数；getenv 注入环境变量读取（仅 STARFILESYNC_IN_DOCKER=1 用于判断 Docker）。
 func Load(args []string, getenv func(string) string) (Config, error) {
-	inDocker := getenv("WFS_IN_DOCKER") == "1"
+	inDocker := getenv("STARFILESYNC_IN_DOCKER") == "1"
 
 	defListen := "127.0.0.1:" + defaultPort
 	defDataDir := ""
@@ -34,12 +34,12 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("确定默认数据目录失败（请用 --data-dir 指定）: %w", err)
 		}
-		defDataDir = filepath.Join(base, "wind-filesync")
+		defDataDir = filepath.Join(base, "starfilesync")
 	}
 	defNode, _ := os.Hostname()
 
 	var c Config
-	fs := flag.NewFlagSet("wfs", flag.ContinueOnError)
+	fs := flag.NewFlagSet("starfilesync", flag.ContinueOnError)
 	fs.StringVar(&c.DataDir, "data-dir", defDataDir, "数据目录")
 	fs.StringVar(&c.Listen, "listen", defListen, "监听地址")
 	fs.StringVar(&c.NodeName, "node-name", defNode, "节点名（默认取主机名）")
@@ -62,7 +62,7 @@ func (c Config) EnsureDataDir() error {
 }
 
 // DBPath 返回 SQLite 文件路径。
-func (c Config) DBPath() string { return filepath.Join(c.DataDir, "wfs.db") }
+func (c Config) DBPath() string { return filepath.Join(c.DataDir, "starfilesync.db") }
 
 // RepoConfigDir 返回仓库配置目录。
 func (c Config) RepoConfigDir() string { return filepath.Join(c.DataDir, "repos") }

@@ -1,17 +1,17 @@
+import { cn } from '@star/ui'
 import { Archive, Copy, type LucideIcon } from 'lucide-react'
-import { cn } from '../../../lib/cn'
 
 const modes: { value: 'backup' | 'mirror'; title: string; desc: string; icon: LucideIcon }[] = [
   {
     value: 'backup',
     title: '备份',
-    desc: '将源加密存入备份库，保留多个历史版本，支持浏览与恢复。',
+    desc: '加密、去重后存入备份库，保留多个历史版本，可找回旧文件。备份库是专用格式，需在这里浏览和恢复。',
     icon: Archive,
   },
   {
     value: 'mirror',
     title: '镜像',
-    desc: '使目标目录与源保持一致，并删除目标中多余的文件；仅保留最新状态。',
+    desc: '目标里就是原样文件，用资源管理器可直接打开和复制，不加密、没有历史版本。目标与源保持一致，多余的文件会移入回收站，默认保留 30 天。',
     icon: Copy,
   },
 ]
@@ -31,7 +31,7 @@ export function ModeStep({ value, onChange }: { value: 'backup' | 'mirror'; onCh
             aria-checked={on}
             onClick={() => onChange(m.value)}
             className={cn(
-              'flex flex-col gap-2 rounded-md border p-4 text-left transition-colors',
+              'flex flex-col gap-2 rounded-2xl border p-4 text-left transition-colors',
               on ? 'border-accent bg-accent-soft' : 'border-border bg-surface hover:bg-surface-hover',
             )}
           >

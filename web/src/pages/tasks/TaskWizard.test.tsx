@@ -129,7 +129,7 @@ describe('TaskWizard 备份', () => {
   it('新建库：先建库再建任务，库名为任务名加「 备份库」', async () => {
     vi.spyOn(api, 'locateRepo').mockResolvedValue({ registered: null, exists: false })
     const createRepo = vi.spyOn(api, 'createRepo').mockResolvedValue({
-      id: 'r9', name: '', endpointId: 'e1', subPath: 'wfs-backup', maintainer: true, createdAt: '', retentionWarning: false,
+      id: 'r9', name: '', endpointId: 'e1', subPath: 'starfilesync-backup', maintainer: true, createdAt: '', retentionWarning: false,
     })
     const create = vi.spyOn(api, 'createTask').mockResolvedValue(createdTask())
     renderWizard()
@@ -144,7 +144,7 @@ describe('TaskWizard 备份', () => {
     expect(createRepo).toHaveBeenCalledWith({
       name: '备份 文档 → NAS 备份库',
       endpointId: 'e1',
-      subPath: 'wfs-backup',
+      subPath: 'starfilesync-backup',
       password: 'pw',
       mode: 'create',
     })
@@ -245,5 +245,41 @@ describe('TaskWizard 新的存储位置', () => {
     await screen.findByRole('option', { name: 'NAS' })
     await userEvent.click(screen.getByRole('option', { name: '+ 新的存储位置…' }))
     expect(await screen.findByRole('heading', { name: '新建存储位置' })).toBeInTheDocument()
+  })
+})
+
+describe('TaskWizard 多个来源', () => {
+  it('提交 sourcePaths，忽略空行，且不提供监听', async () => {
+    vi.spyOn(api, 'locateRepo').mockResolvedValue({ registered: 'r1', exists: true })
+    const create = vi.spyOn(api, 'createTask').mockResolvedValue(createdTask())
+    renderWizard()
+    await next()
+    await userEvent.type(screen.getByLabelText('源路径'), 'D:\\Develop')
+    await userEvent.click(screen.getByRole('radio', { name: '本机多个来源' }))
+    expect(screen.getByLabelText('来源 1')).toHaveValue('D:\\Develop')
+    await userEvent.type(screen.getByLabelText('来源 2'), 'rel')
+    expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled()
+    await userEvent.clear(screen.getByLabelText('来源 2'))
+    await userEvent.type(screen.getByLabelText('来源 2'), 'C:\\a.txt')
+    await userEvent.click(screen.getByRole('button', { name: '添加来源' }))
+    await next()
+    await pickStorage()
+    await waitFor(() => expect(screen.getByRole('button', { name: '下一步' })).toBeEnabled())
+    await next()
+    expect(screen.queryByRole('switch', { name: '文件变化时自动运行' })).not.toBeInTheDocument()
+    await next()
+    expect(screen.getByLabelText('任务名称')).toHaveValue('备份 Develop 等 2 项 → NAS')
+    await userEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create.mock.calls[0][0]).toMatchObject({
+      sourcePath: '', sourceEndpointId: '', sourcePaths: ['D:\\Develop', 'C:\\a.txt'], watch: false,
+    })
+  })
+
+  it('镜像不提供多个来源', async () => {
+    renderWizard()
+    await userEvent.click(screen.getByRole('radio', { name: /^镜像/ }))
+    await next()
+    expect(screen.queryByRole('radio', { name: '本机多个来源' })).not.toBeInTheDocument()
   })
 })

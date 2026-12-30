@@ -1,10 +1,9 @@
 import { CheckCircle2, Info, Loader2, RefreshCw, TriangleAlert } from 'lucide-react'
+import { FormField } from '../../../components/FormField'
+import { Segmented } from '../../../components/Segmented'
 import type { ReactNode } from 'react'
-import { Button } from '../../../components/ui/button'
-import { Field } from '../../../components/ui/field'
-import { Input } from '../../../components/ui/input'
+import { Button, Input } from '@star/ui'
 import { repoMode, type RepoChoice } from '../wizardModel'
-import { Segmented } from './controls'
 
 export interface RepoSectionProps {
   choice: RepoChoice
@@ -28,7 +27,7 @@ function Notice({ tone, icon, children }: { tone: 'info' | 'success' | 'warning'
     success: 'bg-success-soft text-text',
     warning: 'bg-warning-soft text-text',
   }[tone]
-  return <div className={`flex items-start gap-2 rounded-sm px-3 py-2 text-sm ${cls}`}>{icon}<div className="min-w-0">{children}</div></div>
+  return <div className={`flex items-start gap-2 rounded-xl px-3 py-2 text-sm ${cls}`}>{icon}<div className="min-w-0">{children}</div></div>
 }
 
 /** 第 3 步（备份）：备份库的处理——复用 / 连接 / 新建，检测失败时由用户选择 */
@@ -82,21 +81,21 @@ export function RepoSection({ choice, onChange, locating, noTarget, locateError,
       )}
 
       {mode !== null && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField
             label="备份库密码"
-            error={error ?? undefined}
+            error={error}
             hint={mode === 'create' ? '用于加密备份，密码丢失无法恢复，请妥善保存' : undefined}
           >
             <Input type="password" autoComplete="new-password" value={choice.kind === 'reuse' ? '' : choice.password} onChange={(e) => setPassword(e.target.value)} />
-          </Field>
+          </FormField>
           {mode === 'create' && 'confirm' in choice && (
-            <Field
+            <FormField
               label="确认密码"
               error={choice.confirm && choice.confirm !== choice.password ? '两次输入的密码不一致' : undefined}
             >
               <Input type="password" autoComplete="new-password" value={choice.confirm} onChange={(e) => setConfirm(e.target.value)} />
-            </Field>
+            </FormField>
           )}
         </div>
       )}
@@ -106,7 +105,7 @@ export function RepoSection({ choice, onChange, locating, noTarget, locateError,
         </p>
       )}
 
-      <Button size="sm" variant="ghost" className="w-fit" onClick={onRecheck}>
+      <Button size="sm" variant="ghost" className="-ml-3 w-fit" onClick={onRecheck}>
         <RefreshCw className="size-3.5" />
         重新检测
       </Button>

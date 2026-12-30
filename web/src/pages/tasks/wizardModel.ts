@@ -17,6 +17,8 @@ export interface WizardState {
   mode: 'backup' | 'mirror'
   /** endpointId 为空 = 本机 */
   source: { endpointId: string; path: string }
+  /** 非 null = 「多个来源」（仅备份、本机）：每项是一个目录或文件，含空行，提交时过滤 */
+  sourcePaths: string[] | null
   mirrorTargets: { endpointId: string; subPath: string }[]
   backupTarget: { endpointId: string; subPath: string }
   repo: RepoChoice
@@ -30,16 +32,17 @@ export interface WizardState {
   name: string
 }
 
-export const defaultBackupSubPath = 'wfs-backup'
+export const defaultBackupSubPath = 'starfilesync-backup'
 
-export const defaultMirrorOptions: MirrorOptions = { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 }
+export const defaultMirrorOptions: MirrorOptions = { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 30 }
 
-export const defaultRetention: Retention = { keepLatest: 10, keepDaily: 7, keepWeekly: 4, keepMonthly: 12 }
+export const defaultRetention: Retention = { keepLatest: 10, keepHourly: 24, keepDaily: 7, keepWeekly: 4, keepMonthly: 12 }
 
 export function initialWizardState(): WizardState {
   return {
     mode: 'backup',
     source: { endpointId: '', path: '' },
+    sourcePaths: null,
     mirrorTargets: [{ endpointId: '', subPath: '' }],
     backupTarget: { endpointId: '', subPath: defaultBackupSubPath },
     repo: { kind: 'unknown', pick: null, password: '', confirm: '' },
@@ -59,6 +62,7 @@ export function stateFromTask(t: Task): WizardState {
     ...base,
     mode: t.mode,
     source: { endpointId: t.sourceEndpointId, path: t.sourcePath },
+    sourcePaths: t.sourcePaths?.length ? [...t.sourcePaths] : null,
     mirrorTargets: t.mirrorTargets?.length ? t.mirrorTargets.map((m) => ({ ...m })) : base.mirrorTargets,
     schedule: t.schedule,
     watch: t.watch,
@@ -101,8 +105,16 @@ function isAbsolutePath(p: string): boolean {
   return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)
 }
 
+/** 当前模式下实际生效的多来源列表（已去空行）；不是多来源时为 null */
+export function multiSources(s: WizardState): string[] | null {
+  if (s.mode !== 'backup' || s.sourcePaths === null) return null
+  return s.sourcePaths.map((p) => p.trim()).filter(Boolean)
+}
+
 /** remote：界面上选的是「存储位置」而不是「本机」 */
 export function isSourceValid(s: WizardState, remote: boolean): boolean {
+  const multi = multiSources(s)
+  if (multi) return multi.length > 0 && multi.every(isAbsolutePath)
   if (remote) return s.source.endpointId !== ''
   return isAbsolutePath(s.source.path.trim())
 }
@@ -141,17 +153,23 @@ export function isScheduleValid(s: Schedule): boolean {
 }
 
 export function buildTaskInput(s: WizardState, repoId: string | null): TaskInput {
+  const multi = multiSources(s)
   const local = s.source.endpointId === ''
   const input: TaskInput = {
     name: s.name.trim(),
     mode: s.mode,
     sourceEndpointId: s.source.endpointId,
     sourcePath: s.source.path.trim(),
-    // 远端源不支持监听
-    watch: local && s.watch,
+    // 远端源与多来源不支持监听
+    watch: local && !multi && s.watch,
     schedule: s.schedule,
     excludes: s.excludes.map((l) => l.trim()).filter(Boolean),
     enabled: true,
+  }
+  if (multi) {
+    input.sourceEndpointId = ''
+    input.sourcePath = ''
+    input.sourcePaths = multi
   }
   if (s.mode === 'mirror') {
     input.mirrorTargets = s.mirrorTargets.map((t) => ({ endpointId: t.endpointId, subPath: t.subPath.trim() }))
@@ -168,10 +186,17 @@ function baseName(p: string): string {
   return segs[segs.length - 1] ?? ''
 }
 
+/** 多来源的简短说明：一项直接显示，多项为「文档 等 3 项」 */
+export function sourcesText(paths: string[], show: (p: string) => string = (p) => p): string {
+  const first = show(paths[0]) || paths[0]
+  return paths.length === 1 ? first : `${first} 等 ${paths.length} 项`
+}
+
 /** 例如「备份 文档 → NAS」 */
 export function defaultTaskName(s: WizardState, endpoints: Endpoint[]): string {
   const epName = (id: string) => endpoints.find((e) => e.id === id)?.name ?? ''
-  const src = baseName(s.source.path) || (s.source.endpointId ? epName(s.source.endpointId) : '') || '/'
+  const multi = multiSources(s)
+  const src = (multi?.length ? sourcesText(multi, baseName) : '') || baseName(s.source.path) || (s.source.endpointId ? epName(s.source.endpointId) : '') || '/'
   const targetIds = s.mode === 'mirror' ? s.mirrorTargets.map((t) => t.endpointId) : [s.backupTarget.endpointId]
   const targets = [...new Set(targetIds.map(epName).filter(Boolean))].join('、')
   const label = s.mode === 'mirror' ? '镜像' : '备份'

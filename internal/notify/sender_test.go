@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 func TestFeishu_Sign(t *testing.T) {

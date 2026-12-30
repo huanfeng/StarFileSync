@@ -1,4 +1,4 @@
-// wfs 是 wind-filesync 的备份服务入口。
+// starfilesync 是 StarFileSync 的备份服务入口。
 package main
 
 import (
@@ -15,15 +15,15 @@ import (
 	"time"
 	_ "time/tzdata" // 内嵌时区数据：镜像/系统缺 tzdata 时 TZ=Asia/Shanghai 仍然生效
 
-	"github.com/huanfeng/wind-filesync/internal/api"
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/mirror"
-	"github.com/huanfeng/wind-filesync/internal/notify"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/store"
-	"github.com/huanfeng/wind-filesync/internal/webui"
+	"github.com/huanfeng/starfilesync/internal/api"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/mirror"
+	"github.com/huanfeng/starfilesync/internal/notify"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/webui"
 )
 
 func main() {
@@ -96,7 +96,7 @@ func run() error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/api/", api.New(api.Deps{Store: st, Repos: mgr, Runner: rn, Notifier: nt, NodeName: cfg.NodeName,
-		Version: version, DataDir: cfg.DataDir, InDocker: os.Getenv("WFS_IN_DOCKER") == "1", LocalToken: localToken}).Handler())
+		Version: version, DataDir: cfg.DataDir, InDocker: os.Getenv("STARFILESYNC_IN_DOCKER") == "1", LocalToken: localToken}).Handler())
 	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{
@@ -106,7 +106,7 @@ func run() error {
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-	slog.Info("wfs 已启动", "version", version, "listen", cfg.Listen, "dataDir", cfg.DataDir)
+	slog.Info("starfilesync 已启动", "version", version, "listen", cfg.Listen, "dataDir", cfg.DataDir)
 
 	var serveErr error
 	select {

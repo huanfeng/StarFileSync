@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type progressDTO struct {

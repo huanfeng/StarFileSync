@@ -11,8 +11,8 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // runBackups 执行 n 轮：每轮先改动 f.txt，再调用 run。
@@ -157,7 +157,7 @@ func assertSourceKeepsForever(t *testing.T, m *repomgr.Manager, sourcePath strin
 }
 
 // useKopiaDefaultGlobal 把仓库全局策略换成 kopia 自带默认策略（latest10/daily7…），
-// 模拟 kopia CLI 创建、再由 wfs 连接的仓库。
+// 模拟 kopia CLI 创建、再由 starfilesync 连接的仓库。
 func useKopiaDefaultGlobal(t *testing.T, m *repomgr.Manager) {
 	t.Helper()
 	ctx := context.Background()

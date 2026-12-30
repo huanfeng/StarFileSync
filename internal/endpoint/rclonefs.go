@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/rclone/rclone/backend/local"
 	_ "github.com/rclone/rclone/backend/s3"
+	_ "github.com/rclone/rclone/backend/sftp"
 	_ "github.com/rclone/rclone/backend/smb"
 	_ "github.com/rclone/rclone/backend/webdav"
 	"github.com/rclone/rclone/fs"
@@ -30,6 +31,7 @@ var newFsHook func(name, root string, m configmap.Simple)
 var obscuredKeys = map[Kind]map[string]bool{
 	KindWebDAV: {"pass": true},
 	KindSMB:    {"pass": true},
+	KindSFTP:   {"pass": true, "key_file_pass": true},
 }
 
 // NewFs 构造端点对应的 rclone fs.Fs。sub 为相对 e.Path 的子路径，可为空。
@@ -49,10 +51,20 @@ func NewFs(ctx context.Context, e Endpoint, sub string) (fs.Fs, error) {
 		m[k] = v
 	}
 	root := path.Join(e.Path, sub)
-	if e.Kind == KindLocal {
+	switch e.Kind {
+	case KindLocal:
 		root = filepath.Join(e.Path, sub)
+	case KindSFTP:
+		// rclone 把相对路径解释为登录用户的主目录；这里统一为服务器绝对路径，避免写到意外的位置。
+		root = path.Join("/", root)
+		if strings.TrimSpace(m["host_keys"]) == "" {
+			return nil, fmt.Errorf("endpoint %q: %w", e.Name, ErrHostKeyUnconfirmed)
+		}
+		// 不在服务器上执行 shell 命令（NAS 常禁用 shell）；比对只用大小与修改时间。
+		m["shell_type"] = "none"
+		m["disable_hashcheck"] = "true"
 	}
-	name := "wfs-" + e.ID
+	name := "starfilesync-" + e.ID
 	if newFsHook != nil {
 		newFsHook(name, root, m)
 	}

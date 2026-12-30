@@ -23,10 +23,10 @@ function backupState(): WizardState {
     mode: 'backup',
     source: { endpointId: '', path: '/home/me/文档' },
     mirrorTargets: [{ endpointId: 'e2', subPath: 'm' }],
-    backupTarget: { endpointId: 'e1', subPath: 'wfs-backup' },
+    backupTarget: { endpointId: 'e1', subPath: 'starfilesync-backup' },
     watch: true,
     excludes: ['*.tmp', '', '  node_modules  '],
-    retention: { keepLatest: 3, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 },
+    retention: { keepLatest: 3, keepHourly: 0, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 },
     name: ' 备份 文档 ',
   }
 }
@@ -73,7 +73,7 @@ describe('buildTaskInput', () => {
     expect(got.mode).toBe('backup')
     expect(got.name).toBe('备份 文档')
     expect(got.targetRepoIds).toEqual(['r1'])
-    expect(got.retention).toEqual({ keepLatest: 3, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 })
+    expect(got.retention).toEqual({ keepLatest: 3, keepHourly: 0, keepDaily: 0, keepWeekly: 0, keepMonthly: 0 })
     expect('mirrorTargets' in got).toBe(false)
     expect('mirror' in got).toBe(false)
     expect(got.excludes).toEqual(['*.tmp', 'node_modules'])
@@ -85,7 +85,7 @@ describe('buildTaskInput', () => {
     const got = buildTaskInput({ ...backupState(), mode: 'mirror' }, null)
     expect(got.mode).toBe('mirror')
     expect(got.mirrorTargets).toEqual([{ endpointId: 'e2', subPath: 'm' }])
-    expect(got.mirror).toEqual({ deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 })
+    expect(got.mirror).toEqual({ deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 30 })
     expect('targetRepoIds' in got).toBe(false)
     expect('retention' in got).toBe(false)
   })

@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/browse"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/backup"
+	"github.com/huanfeng/starfilesync/internal/browse"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type snapshotDTO struct {

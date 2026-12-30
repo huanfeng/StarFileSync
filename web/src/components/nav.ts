@@ -1,16 +1,5 @@
-import { Archive, Bell, Database, History, LayoutDashboard, ListChecks, Settings, type LucideIcon } from 'lucide-react'
-
-export interface NavItem {
-  to: string
-  label: string
-  icon: LucideIcon
-  end?: boolean
-}
-
-export interface NavGroup {
-  title?: string
-  items: NavItem[]
-}
+import type { NavGroup } from '@star/ui'
+import { Archive, Bell, Database, History, LayoutDashboard, ListChecks, Settings } from 'lucide-react'
 
 // 侧栏分组与文案见设计文档 §4.1；第一组无标题
 export const navGroups: NavGroup[] = [
@@ -31,5 +20,3 @@ export const navGroups: NavGroup[] = [
     ],
   },
 ]
-
-export const navItems: NavItem[] = navGroups.flatMap((g) => g.items)

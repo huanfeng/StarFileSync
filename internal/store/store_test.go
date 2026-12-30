@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/schedule"
 )
 
 func openTemp(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "wfs.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "starfilesync.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestStore_Settings(t *testing.T) {
 }
 
 func TestStore_FilePerm0600(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "wfs.db")
+	p := filepath.Join(t.TempDir(), "starfilesync.db")
 	s, err := Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestStore_FilePerm0600(t *testing.T) {
 }
 
 func TestStore_ReopenIsIdempotent(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "wfs.db")
+	p := filepath.Join(t.TempDir(), "starfilesync.db")
 	s, err := Open(p)
 	if err != nil {
 		t.Fatal(err)

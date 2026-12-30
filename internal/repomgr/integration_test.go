@@ -11,16 +11,16 @@ import (
 	"testing"
 )
 
-// kopiaBin 返回官方 kopia CLI 路径：优先 WFS_KOPIA_BIN，其次 PATH 中的 kopia，都没有则跳过。
+// kopiaBin 返回官方 kopia CLI 路径：优先 STARFILESYNC_KOPIA_BIN，其次 PATH 中的 kopia，都没有则跳过。
 // 可用 `go build -o /tmp/kopia github.com/kopia/kopia`（锁定版本 v0.23.1）构建。
 func kopiaBin(t *testing.T) string {
 	t.Helper()
-	if p := os.Getenv("WFS_KOPIA_BIN"); p != "" {
+	if p := os.Getenv("STARFILESYNC_KOPIA_BIN"); p != "" {
 		return p
 	}
 	p, err := exec.LookPath("kopia")
 	if err != nil {
-		t.Skip("kopia CLI not found (set WFS_KOPIA_BIN or put kopia on PATH)")
+		t.Skip("kopia CLI not found (set STARFILESYNC_KOPIA_BIN or put kopia on PATH)")
 	}
 	return p
 }
@@ -61,7 +61,7 @@ func TestKopiaCLICompatible(t *testing.T) {
 	}
 	maint := run("maintenance", "info")
 	t.Logf("kopia maintenance info:\n%s", maint)
-	if !strings.Contains(maint, "wfs@n") {
-		t.Errorf("maintenance owner is not wfs@n")
+	if !strings.Contains(maint, "starfilesync@n") {
+		t.Errorf("maintenance owner is not starfilesync@n")
 	}
 }

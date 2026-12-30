@@ -1,8 +1,8 @@
 import { CornerLeftUp, Folder, HardDrive } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
+import { Button, Dialog, Skeleton, TruncateText } from '@star/ui'
 import { api, type DirListing, type EndpointDraft } from '../api'
-import { Button } from './ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
+import { useDialogSession } from '../lib/dialogForm'
 
 /** 浏览的对象：服务器本机 / 已保存的存储位置 / 弹窗里尚未保存的存储位置配置 */
 export type PickerSource =
@@ -20,14 +20,20 @@ export interface PathPickerProps {
 }
 
 // 路径约定：local 源为绝对路径（根为 "/"）；其它源为相对端点根的路径，根为 ""，无前导 "/"
-// 已知限制：Windows 盘符路径（C:\\...）暂不支持浏览（会被规范成 "/C:/..."），手输路径可用，留到 M3。
+// Windows 本机：根 "/" 列出盘符，进入后为 "D:\\"、"D:\\Develop"
 function normalize(source: PickerSource, p: string): string {
-  const segs = p.split('/').filter(Boolean)
+  const segs = segments(p)
+  if (source.kind === 'local' && isDrive(segs[0])) return segs[0] + '\\' + segs.slice(1).join('\\')
   return source.kind === 'local' ? '/' + segs.join('/') : segs.join('/')
 }
 
+function isDrive(seg: string | undefined): boolean {
+  return /^[A-Za-z]:$/.test(seg ?? '')
+}
+
 function segments(p: string): string[] {
-  return p.split('/').filter(Boolean)
+  // 反斜杠在 Linux 上是合法的文件名字符，只在盘符路径里当分隔符
+  return p.split(/^\/?[A-Za-z]:([\\/]|$)/.test(p) ? /[\\/]/ : '/').filter(Boolean)
 }
 
 function join(source: PickerSource, base: string, name: string): string {
@@ -53,17 +59,12 @@ type LoadResult = { status: 'done'; listing: DirListing } | { status: 'failed'; 
 type LoadState = { status: 'loading' } | LoadResult
 
 export function PathPicker(props: PathPickerProps) {
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="max-w-xl">
-        {/* 内容只在打开时挂载，每次打开都从 initialPath 开始 */}
-        <PickerBody {...props} />
-      </DialogContent>
-    </Dialog>
-  )
+  // 每次打开都从 initialPath 开始
+  const session = useDialogSession(props.open)
+  return <PickerDialog key={session} {...props} />
 }
 
-function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPickerProps) {
+function PickerDialog({ open, onOpenChange, source, initialPath, onPick, title }: PathPickerProps) {
   const [cwd, setCwd] = useState(() => normalize(source, initialPath))
   // draft 源的对象每次渲染都会变，用序列化后的值作依赖，避免无谓的重复请求
   const sourceKey = JSON.stringify(source)
@@ -72,6 +73,7 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
   const [result, setResult] = useState<{ key: string; value: LoadResult } | null>(null)
 
   useEffect(() => {
+    if (!open) return
     let alive = true
     fetchListing(JSON.parse(sourceKey) as PickerSource, cwd).then(
       (listing) => alive && setResult({ key: reqKey, value: { status: 'done', listing } }),
@@ -82,7 +84,7 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
     return () => {
       alive = false
     }
-  }, [sourceKey, cwd, reqKey])
+  }, [open, sourceKey, cwd, reqKey])
 
   const state: LoadState = result?.key === reqKey ? result.value : { status: 'loading' }
   const segs = segments(cwd)
@@ -91,13 +93,36 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
   const error = state.status === 'failed' ? state.error : listing?.error
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{title ?? '选择目录'}</DialogTitle>
-      </DialogHeader>
-
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title ?? '选择目录'}
+      className="max-w-xl"
+      bodyClassName="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-5 max-md:px-4"
+      footer={
+        <>
+          <span className="mr-auto flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted">
+            <HardDrive className="size-3.5 shrink-0" />
+            <TruncateText className="truncate">{cwd || rootLabel}</TruncateText>
+          </span>
+          <Button type="button" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            onClick={() => {
+              onPick(cwd)
+              onOpenChange(false)
+            }}
+          >
+            选择当前目录
+          </Button>
+        </>
+      }
+    >
       <div className="flex items-center gap-2">
-        <Button size="sm" variant="ghost" disabled={segs.length === 0} onClick={() => setCwd(parent(source, cwd))}>
+        <Button type="button" size="sm" variant="ghost" className="-ml-3" disabled={segs.length === 0} onClick={() => setCwd(parent(source, cwd))}>
           <CornerLeftUp className="size-3.5" />
           上一级
         </Button>
@@ -112,12 +137,12 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
         </nav>
       </div>
 
-      <div className="h-72 overflow-y-auto rounded-sm border border-border">
+      <div className="h-72 shrink-0 overflow-y-auto rounded-xl border border-border">
         {state.status === 'loading' ? (
           <div role="status" aria-busy="true" className="flex flex-col gap-1.5 p-2">
             <span className="sr-only">加载中…</span>
             {[0, 1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-6 rounded-sm bg-surface-2 motion-safe:animate-pulse" />
+              <Skeleton key={i} className="h-7" />
             ))}
           </div>
         ) : error ? (
@@ -130,12 +155,12 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
         ) : listing && listing.entries.length === 0 ? (
           <p className="p-3 text-sm text-muted">（没有子目录）</p>
         ) : (
-          <ul className="py-1">
+          <ul className="py-1.5">
             {listing?.entries.map((e) => (
               <li key={e.name}>
                 <button
                   type="button"
-                  className="flex w-full items-center gap-2 px-3 py-1 text-left text-sm transition-colors hover:bg-surface-hover"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-surface-hover"
                   onClick={() => setCwd(join(source, cwd, e.name))}
                 >
                   <Folder className="size-4 shrink-0 text-accent" />
@@ -147,24 +172,7 @@ function PickerBody({ onOpenChange, source, initialPath, onPick, title }: PathPi
           </ul>
         )}
       </div>
-
-      <DialogFooter className="items-center">
-        <span className="mr-auto flex min-w-0 items-center gap-1 truncate font-mono text-xs text-muted">
-          <HardDrive className="size-3.5 shrink-0" />
-          {cwd || rootLabel}
-        </span>
-        <Button onClick={() => onOpenChange(false)}>取消</Button>
-        <Button
-          variant="primary"
-          onClick={() => {
-            onPick(cwd)
-            onOpenChange(false)
-          }}
-        >
-          选择当前目录
-        </Button>
-      </DialogFooter>
-    </>
+    </Dialog>
   )
 }
 
@@ -174,7 +182,7 @@ function CrumbButton({ label, ariaLabel, onClick }: { label: string; ariaLabel?:
       type="button"
       aria-label={ariaLabel}
       onClick={onClick}
-      className="inline-flex items-center rounded-sm px-1 py-0.5 text-text transition-colors hover:bg-surface-hover"
+      className="inline-flex items-center rounded-lg px-1.5 py-0.5 text-text transition-colors hover:bg-surface-hover"
     >
       {label}
     </button>

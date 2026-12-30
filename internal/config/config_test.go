@@ -10,7 +10,7 @@ import (
 func noEnv(string) string { return "" }
 
 func dockerEnv(k string) string {
-	if k == "WFS_IN_DOCKER" {
+	if k == "STARFILESYNC_IN_DOCKER" {
 		return "1"
 	}
 	return ""
@@ -24,7 +24,7 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.Listen != "127.0.0.1:8730" {
 		t.Errorf("Listen = %q", c.Listen)
 	}
-	if !strings.HasSuffix(c.DataDir, "wind-filesync") {
+	if !strings.HasSuffix(c.DataDir, "starfilesync") {
 		t.Errorf("DataDir = %q", c.DataDir)
 	}
 	if c.NodeName == "" {
@@ -71,7 +71,7 @@ func TestEnsureDataDir_Perm(t *testing.T) {
 
 func TestPaths(t *testing.T) {
 	c := Config{DataDir: "/d"}
-	if c.DBPath() != filepath.Join("/d", "wfs.db") || c.RepoConfigDir() != filepath.Join("/d", "repos") {
+	if c.DBPath() != filepath.Join("/d", "starfilesync.db") || c.RepoConfigDir() != filepath.Join("/d", "repos") {
 		t.Errorf("%s %s", c.DBPath(), c.RepoConfigDir())
 	}
 }

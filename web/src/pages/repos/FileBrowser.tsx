@@ -1,10 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { Download, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
+import { Button, Card } from '@star/ui'
 import { api, fileUrl, zipUrl, type Snapshot } from '../../api'
 import { formatBytes, formatTime } from '../../components/format'
-import { Button } from '../../components/ui/button'
-import { Card } from '../../components/ui/card'
 import { ErrorBar } from './ErrorBar'
 import { RestoreDialog } from './RestoreDialog'
 
@@ -60,7 +59,7 @@ export function FileBrowser({ repoId, snap }: { repoId: string; snap: Snapshot }
         </span>
       </nav>
       <Card className="overflow-x-auto">
-        <table className="w-full text-sm">
+        <table className="w-full whitespace-nowrap text-sm">
           <thead className="border-b border-border text-left text-xs text-muted">
             <tr>
               <th className="px-3 py-2 font-medium">名称</th>

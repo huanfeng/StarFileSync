@@ -17,13 +17,13 @@ web:
 	cp -r web/dist/. internal/webui/dist/
 
 build: web
-	go build -ldflags "-X main.version=$(VERSION)" -o bin/wfs ./cmd/wfs
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/starfilesync ./cmd/starfilesync
 
 docker:
-	docker build --build-arg VERSION=$(VERSION) --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t wind-filesync:dev .
+	docker build --build-arg VERSION=$(VERSION) --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY -t starfilesync:dev .
 
-# 桌面托盘（需要 Rust 工具链）；产物 bin/wfs-tray，与 bin/wfs 放同一目录即可
+# 桌面托盘（需要 Rust 工具链）；产物 bin/starfilesync-tray，与 bin/starfilesync 放同一目录即可
 tray:
 	cd tray && cargo build --release
 	mkdir -p bin
-	cp tray/target/release/wfs-tray bin/wfs-tray
+	cp tray/target/release/starfilesync-tray bin/starfilesync-tray

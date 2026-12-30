@@ -2,7 +2,7 @@
 
 > 下文「结果」「断言结果」「堆剖面」是修复前的数据；修复后的数字见「修复后」一节。
 
-日期：2026-12-08。测试：`WFS_BENCH_FILES=<N> [WFS_BENCH_PROFILE=<path>] go test -tags bench -run TestPerfBaseline -timeout 2h ./internal/backup/`（`internal/backup/bench_test.go`）。
+日期：2026-12-08。测试：`STARFILESYNC_BENCH_FILES=<N> [STARFILESYNC_BENCH_PROFILE=<path>] go test -tags bench -run TestPerfBaseline -timeout 2h ./internal/backup/`（`internal/backup/bench_test.go`）。
 
 数据集：1000 个目录，文件均匀分布，每个文件 0–8KiB 随机内容（不可压缩），确定性种子。仓库为本机 local 端点，加密，默认压缩设置。
 
@@ -55,9 +55,9 @@
 
 1. 上传并行度 `Uploader.ParallelUploads = min(NumCPU, 8)`（不写仓库策略）。
 2. 上传期间每新哈希 10 万个文件中途 Flush 写会话，把内存中的内容索引写成索引 blob。
-3. 未设置 `GOMEMLIMIT` 时软内存上限 768 MiB（`cmd/wfs/main.go`；基线测试同样设置）。
+3. 未设置 `GOMEMLIMIT` 时软内存上限 768 MiB（`cmd/starfilesync/main.go`；基线测试同样设置）。
 
-分项对比用 `WFS_BENCH_PARALLEL=<n>`、`WFS_BENCH_FLUSH_EVERY=<n>`（0 = 不中途 Flush）、`WFS_BENCH_NO_MEMLIMIT=1` 关闭对应措施。
+分项对比用 `STARFILESYNC_BENCH_PARALLEL=<n>`、`STARFILESYNC_BENCH_FLUSH_EVERY=<n>`（0 = 不中途 Flush）、`STARFILESYNC_BENCH_NO_MEMLIMIT=1` 关闭对应措施。
 同一台机器、同一天顺序执行（测试二进制相同）；「修复前」一行是关闭全部三项后重测，和上文 1315 MiB 的旧数据有正常波动。
 
 ### 100 万文件，各阶段 HeapInuse 峰值增量与耗时

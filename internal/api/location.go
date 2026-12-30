@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // cleanSub 规范化端点下的子路径：去掉首尾斜杠，消解 . 与 ..（不会越出端点根）。
@@ -38,13 +38,25 @@ func (a location) contains(b location) bool {
 	return a.path == b.path || a.path == "/" || strings.HasPrefix(b.path, a.path+"/")
 }
 
-// sourceLocation 返回任务源的位置；源端点已失效时 ok=false。
-func (s *Server) sourceLocation(ctx context.Context, t store.Task) (location, bool) {
+func localLocation(p string) location { return location{"local", filepath.ToSlash(filepath.Clean(p))} }
+
+// sourceLocations 返回任务各个源的位置；源端点已失效时为空。
+func (s *Server) sourceLocations(ctx context.Context, t store.Task) []location {
+	if len(t.SourcePaths) > 0 {
+		out := make([]location, 0, len(t.SourcePaths))
+		for _, p := range t.SourcePaths {
+			out = append(out, localLocation(p))
+		}
+		return out
+	}
 	if t.SourceEndpointID == "" {
-		return location{"local", filepath.ToSlash(filepath.Clean(t.SourcePath))}, true
+		return []location{localLocation(t.SourcePath)}
 	}
 	loc, err := s.locate(ctx, t.SourceEndpointID, t.SourcePath)
-	return loc, err == nil
+	if err != nil {
+		return nil
+	}
+	return []location{loc}
 }
 
 // checkMirrorVsSources 保证镜像目标不会覆盖其它任务的源（镜像会清空目标里多余的文件）：
@@ -52,13 +64,13 @@ func (s *Server) sourceLocation(ctx context.Context, t store.Task) (location, bo
 //   - 其它镜像任务的目标不能等于或包含本任务的源。
 //
 // 目标在其它任务的源「里面」（串联用法）仍然允许。
-func (s *Server) checkMirrorVsSources(ctx context.Context, t store.Task, srcLoc location, others []store.Task) error {
+func (s *Server) checkMirrorVsSources(ctx context.Context, t store.Task, srcLocs []location, others []store.Task) error {
 	for _, o := range others {
 		if o.ID == t.ID {
 			continue
 		}
 		if t.Mode == store.ModeMirror {
-			if osrc, ok := s.sourceLocation(ctx, o); ok {
+			for _, osrc := range s.sourceLocations(ctx, o) {
 				for _, mt := range t.MirrorTargets {
 					if tl, err := s.locate(ctx, mt.EndpointID, mt.SubPath); err == nil && tl.contains(osrc) {
 						return badf("mirror target %s would overwrite the source of task %q", tl.path, o.Name)
@@ -68,8 +80,14 @@ func (s *Server) checkMirrorVsSources(ctx context.Context, t store.Task, srcLoc 
 		}
 		if o.Mode == store.ModeMirror {
 			for _, omt := range o.MirrorTargets {
-				if ol, err := s.locate(ctx, omt.EndpointID, omt.SubPath); err == nil && ol.contains(srcLoc) {
-					return badf("the source is inside the mirror target of task %q and would be overwritten by it", o.Name)
+				ol, err := s.locate(ctx, omt.EndpointID, omt.SubPath)
+				if err != nil {
+					continue
+				}
+				for _, l := range srcLocs {
+					if ol.contains(l) {
+						return badf("the source is inside the mirror target of task %q and would be overwritten by it", o.Name)
+					}
 				}
 			}
 		}
@@ -148,10 +166,11 @@ var locationKeys = map[endpoint.Kind][]string{
 	endpoint.KindWebDAV: {"url"},
 	endpoint.KindSMB:    {"host", "share"},
 	endpoint.KindS3:     {"endpoint", "bucket"},
+	endpoint.KindSFTP:   {"host", "port"},
 }
 
 // locationChanged 报告端点修改是否改变了它指向的位置：kind、path，
-// 以及 locationKeys 中的参数（webdav 的 url、smb 的 host/share、s3 的 endpoint/bucket）。
+// 以及 locationKeys 中的参数（webdav 的 url、smb 的 host/share、s3 的 endpoint/bucket、sftp 的 host/port）。
 // 凭据和其它参数不算。
 func locationChanged(old, cur endpoint.Endpoint) bool {
 	if old.Kind != cur.Kind {

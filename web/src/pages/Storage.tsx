@@ -2,13 +2,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plug, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { Badge, Button, Card, TopBar, TruncateText, useConfirm } from '@star/ui'
 import { api, type Endpoint, type Repo, type Task } from '../api'
 import { EndpointDialog } from '../components/EndpointDialog'
-import { Badge } from '../components/ui/badge'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { useConfirm } from '../components/ui/confirm'
-import { Tooltip } from '../components/ui/tooltip'
 import { kindLabels } from '../lib/endpointKinds'
 import { qk, useEndpoints, useRepos, useTasks } from '../lib/queries'
 
@@ -20,6 +16,8 @@ function locationSummary(e: Endpoint): string {
       return e.path
     case 'smb':
       return `smb://${e.params.host ?? ''}/${p}`
+    case 'sftp':
+      return `sftp://${e.params.user ?? ''}@${e.params.host ?? ''}${e.params.port ? `:${e.params.port}` : ''}/${p}`
     case 'webdav':
       return `${(e.params.url ?? '').replace(/\/+$/, '')}/${p}`
     case 's3':
@@ -43,7 +41,7 @@ function usageOf(e: Endpoint, tasks: Task[], repos: Repo[]): Usage {
 
 export function Storage() {
   const qc = useQueryClient()
-  const confirm = useConfirm()
+  const { confirm: ask, confirmNode } = useConfirm()
   const endpoints = useEndpoints()
   const tasks = useTasks()
   const repos = useRepos()
@@ -51,10 +49,10 @@ export function Storage() {
   const [error, setError] = useState<string | null>(null)
 
   async function remove(e: Endpoint) {
-    const ok = await confirm({
+    const ok = await ask({
       title: `删除存储位置「${e.name}」？`,
-      description: '只删除本机的登记信息，不会删除存储位置上的文件。',
-      confirmText: '删除',
+      body: '只删除本机的登记信息，不会删除存储位置上的文件。',
+      confirmLabel: '删除',
       danger: true,
     })
     if (!ok) return
@@ -85,7 +83,9 @@ export function Storage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+      <TopBar title="存储位置" />
+      {confirmNode}
+      <div className="flex items-center justify-between gap-x-4 gap-y-3 max-sm:flex-col max-sm:items-start">
         <p className="text-sm text-muted">存储位置承载备份库与镜像目标，可被多个任务共用。</p>
         <Button variant="primary" onClick={() => setDialog({})}>
           <Plus className="size-4" />
@@ -94,7 +94,7 @@ export function Storage() {
       </div>
 
       {(error || loadError) && (
-        <div role="alert" className="flex items-start gap-2 rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <div role="alert" className="flex items-start gap-2 rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           <span className="flex-1">{error ?? `加载失败：${loadError?.message}`}</span>
           {error && (
             <button type="button" aria-label="关闭提示" onClick={() => setError(null)}>
@@ -116,7 +116,7 @@ export function Storage() {
         </Card>
       ) : (
         <Card className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full whitespace-nowrap text-sm">
             <thead className="border-b border-border text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">名称</th>
@@ -135,8 +135,8 @@ export function Storage() {
                     <td className="px-3 py-2">
                       <Badge>{kindLabels[e.kind]}</Badge>
                     </td>
-                    <td className="max-w-xs truncate px-3 py-2 font-mono text-xs" title={locationSummary(e)}>
-                      {locationSummary(e)}
+                    <td className="max-w-xs px-3 py-2 font-mono text-xs">
+                      <TruncateText className="truncate">{locationSummary(e)}</TruncateText>
                     </td>
                     <td className="px-3 py-2 text-xs">
                       {u.tasks.length === 0 && u.repos.length === 0 ? (
@@ -191,10 +191,8 @@ export function Storage() {
 
 function RowAction({ label, onClick, children }: { label: string; onClick(): void; children: ReactNode }) {
   return (
-    <Tooltip content={label}>
-      <Button size="icon" variant="ghost" aria-label={label} onClick={onClick}>
-        {children}
-      </Button>
-    </Tooltip>
+    <Button size="icon" variant="ghost" aria-label={label} tooltip={label} onClick={onClick}>
+      {children}
+    </Button>
   )
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,9 +27,9 @@ import (
 	"github.com/kopia/kopia/snapshot/policy"
 	"github.com/kopia/kopia/snapshot/upload"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // 运行结果状态。
@@ -50,7 +51,7 @@ const (
 
 const (
 	// kopiaUsername 是所有快照的用户名（全局约束）。
-	kopiaUsername = "wfs"
+	kopiaUsername = "starfilesync"
 	// maxFailedPaths 是 Result.FailedPaths 最多保存的条数。
 	maxFailedPaths = 200
 	// progressInterval 是 onProgress 两次调用之间的最小间隔（最后一次调用不受限）。
@@ -119,8 +120,11 @@ func SourceInfo(nodeName, sourcePath string) snapshot.SourceInfo {
 //
 // 本机源（ep 为 nil）为源目录的绝对路径。远端源为 "<端点ID>:/<子路径>"：用端点 ID 而不是端点名，
 // 因为端点可以改名，而快照来源必须保持稳定（否则改名后会失去增量基准与历史快照）。
-// 界面需要展示时再把 ID 换成端点名。
+// 界面需要展示时再把 ID 换成端点名。多源任务见 multiSourceKey。
 func SourceKey(t store.Task, ep *endpoint.Endpoint) string {
+	if len(t.SourcePaths) > 0 {
+		return multiSourceKey(t)
+	}
 	if ep == nil {
 		abs, err := filepath.Abs(t.SourcePath)
 		if err != nil {
@@ -163,7 +167,7 @@ func Run(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, o
 // Message 写明原因，Err 为 nil；已上传的内容仍会刷到仓库，确认后的运行可去重复用。
 // opt.SkipGuard 跳过该防护。
 func RunWith(ctx context.Context, m *repomgr.Manager, t store.Task, repoID string, opt RunOptions, onProgress func(Progress)) Result {
-	root, key, err := openSource(ctx, m, t)
+	root, key, missing, err := openSource(ctx, m, t)
 	if err != nil {
 		return failed(err)
 	}
@@ -184,7 +188,7 @@ func RunWith(ctx context.Context, m *repomgr.Manager, t store.Task, repoID strin
 
 	var res Result
 	err = repo.WriteSession(sessCtx, rep, repo.WriteSessionOptions{
-		Purpose:        "wfs:backup",
+		Purpose:        "starfilesync:backup",
 		FlushOnFailure: true, // 失败/取消时也刷出已上传内容，供下次复用
 		OnUpload:       pr.addUploaded,
 	}, func(wctx context.Context, w repo.RepositoryWriter) error {
@@ -200,11 +204,28 @@ func RunWith(ctx context.Context, m *repomgr.Manager, t store.Task, repoID strin
 	if err != nil && !errors.Is(err, res.Err) {
 		res.Err = fmt.Errorf("%w (also: %v)", res.Err, err)
 	}
+	if len(missing) > 0 && (res.Status == StatusSuccess || res.Status == StatusPartial) {
+		// 快照已保存，但缺了整个来源：必须让用户知道，不能算成功。
+		res.Status = StatusPartial
+		res.ErrorCount += int64(len(missing))
+		res.FailedPaths = append(slices.Clone(missing), res.FailedPaths...)
+		res.FailedPaths = res.FailedPaths[:min(len(res.FailedPaths), maxFailedPaths)]
+		res.Message = fmt.Sprintf("%d 个来源不存在或无法访问，已跳过：%s", len(missing), strings.Join(missing, "、"))
+	}
 	return res
 }
 
-// openSource 校验并打开任务的源根目录，返回它与 SourceKey。
-func openSource(ctx context.Context, m *repomgr.Manager, t store.Task) (fs.Directory, string, error) {
+// openSource 校验并打开任务的源根目录，返回它与 SourceKey。missing 只用于多源任务：被跳过的来源。
+func openSource(ctx context.Context, m *repomgr.Manager, t store.Task) (dir fs.Directory, key string, missing []string, err error) {
+	if len(t.SourcePaths) > 0 {
+		dir, missing, err = openMultiSource(t.SourcePaths)
+		return dir, multiSourceKey(t), missing, err
+	}
+	dir, key, err = openSingleSource(ctx, m, t)
+	return dir, key, nil, err
+}
+
+func openSingleSource(ctx context.Context, m *repomgr.Manager, t store.Task) (fs.Directory, string, error) {
 	if t.SourceEndpointID == "" {
 		src, err := checkSource(t.SourcePath)
 		if err != nil {

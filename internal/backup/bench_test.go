@@ -21,10 +21,10 @@ import (
 
 func benchFiles(t *testing.T) int {
 	n := 100000
-	if v := os.Getenv("WFS_BENCH_FILES"); v != "" {
+	if v := os.Getenv("STARFILESYNC_BENCH_FILES"); v != "" {
 		x, err := strconv.Atoi(v)
 		if err != nil || x <= 0 {
-			t.Fatalf("WFS_BENCH_FILES 非法: %q", v)
+			t.Fatalf("STARFILESYNC_BENCH_FILES 非法: %q", v)
 		}
 		n = x
 	}
@@ -91,24 +91,24 @@ func vmHWM() string {
 }
 
 func TestPerfBaseline(t *testing.T) {
-	// 与 cmd/wfs/main.go 一致：未设置 GOMEMLIMIT 时软内存上限 768 MiB。
-	if os.Getenv("GOMEMLIMIT") == "" && os.Getenv("WFS_BENCH_NO_MEMLIMIT") == "" {
+	// 与 cmd/starfilesync/main.go 一致：未设置 GOMEMLIMIT 时软内存上限 768 MiB。
+	if os.Getenv("GOMEMLIMIT") == "" && os.Getenv("STARFILESYNC_BENCH_NO_MEMLIMIT") == "" {
 		prev := debug.SetMemoryLimit(768 << 20)
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
 	}
-	if v := os.Getenv("WFS_BENCH_PARALLEL"); v != "" { // 仅用于分项对比
+	if v := os.Getenv("STARFILESYNC_BENCH_PARALLEL"); v != "" { // 仅用于分项对比
 		x, err := strconv.Atoi(v)
 		if err != nil {
-			t.Fatalf("WFS_BENCH_PARALLEL 非法: %q", v)
+			t.Fatalf("STARFILESYNC_BENCH_PARALLEL 非法: %q", v)
 		}
 		old := benchParallelOverride
 		benchParallelOverride = x
 		t.Cleanup(func() { benchParallelOverride = old })
 	}
-	if v := os.Getenv("WFS_BENCH_FLUSH_EVERY"); v != "" { // 仅用于分项对比；0 表示不中途 Flush
+	if v := os.Getenv("STARFILESYNC_BENCH_FLUSH_EVERY"); v != "" { // 仅用于分项对比；0 表示不中途 Flush
 		x, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			t.Fatalf("WFS_BENCH_FLUSH_EVERY 非法: %q", v)
+			t.Fatalf("STARFILESYNC_BENCH_FLUSH_EVERY 非法: %q", v)
 		}
 		old := flushEveryFiles
 		flushEveryFiles = x
@@ -137,7 +137,7 @@ func TestPerfBaseline(t *testing.T) {
 		base, peak uint64
 		hwmKB      string
 	}
-	profPath := os.Getenv("WFS_BENCH_PROFILE") // 首次备份阶段最新的堆剖面写到这里
+	profPath := os.Getenv("STARFILESYNC_BENCH_PROFILE") // 首次备份阶段最新的堆剖面写到这里
 	measure := func(name string, saveProfile bool) phase {
 		// 阶段前清理上一阶段/数据生成的垃圾，并重置 VmHWM。
 		runtime.GC()

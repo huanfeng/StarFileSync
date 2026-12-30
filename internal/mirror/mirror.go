@@ -36,7 +36,7 @@ const (
 )
 
 // TrashDir 是目标端回收站目录（相对目标根），镜像时始终被排除。
-const TrashDir = ".wfs-trash"
+const TrashDir = ".starfilesync-trash"
 
 const (
 	trashDateLayout  = "2006-01-02"
@@ -139,7 +139,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 		if err != nil {
 			return errResult(ctx, fmt.Errorf("打开回收站目录: %w", err))
 		}
-		// 以 Fs 自身的规范名（"wfs-<id>:<根>/.wfs-trash/<日期>"）放入 rclone 缓存，
+		// 以 Fs 自身的规范名（"starfilesync-<id>:<根>/.starfilesync-trash/<日期>"）放入 rclone 缓存，
 		// sync 解析 BackupDir 时直接命中，不会走 fs.NewFs。运行期间 Pin 住防止过期，
 		// 结束后 Unpin，条目按缓存过期时间自动回收。
 		// 不用随机键：fs/cache 会把「非规范键 → 规范名」写进永不过期的 remap 表，
@@ -244,7 +244,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	res.Status = StatusSuccess
 	res.Message = fmt.Sprintf("传输 %d 个文件，删除 %d 个文件", res.Transferred, res.Deleted)
 	if opt.TrashDays > 0 {
-		// 清理不带过滤器（过滤器排除了 .wfs-trash），统计计入本次分组但不影响已取的结果。
+		// 清理不带过滤器（过滤器排除了 .starfilesync-trash），统计计入本次分组但不影响已取的结果。
 		group := newGroupName()
 		defer deleteGroup(group)
 		pctx := accounting.WithStatsGroup(ctx, group)

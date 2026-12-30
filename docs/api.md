@@ -1,4 +1,4 @@
-# wind-filesync HTTP API
+# StarFileSync HTTP API
 
 本文以 `internal/api/*.go` 的实际实现为准，覆盖 M1、M2 与前端重做新增的全部接口。
 
@@ -6,7 +6,7 @@
 
 - 基础路径 `/api`，请求与响应均为 JSON（`Content-Type: application/json`），UTF-8。
 - 请求体上限 1 MiB；JSON 中出现未知字段按 400 处理；请求体后不得有多余内容。
-- **认证**：单管理员，登录后服务端下发 `wfs_session` Cookie（HttpOnly、SameSite=Strict，默认有效期 7 天，登录时 `remember=true` 为 30 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
+- **认证**：单管理员，登录后服务端下发 `starfilesync_session` Cookie（HttpOnly、SameSite=Strict，默认有效期 7 天，登录时 `remember=true` 为 30 天）。除「认证」一节标注为公开的接口外，其余接口未登录一律返回 `401 {"error":"login required"}`。
 - **本机令牌**（供桌面托盘等本机程序使用）：引擎启动时在 `<dataDir>/local-token` 生成 64 个 hex 字符（32 字节随机，权限 0600，已存在则沿用）。请求带 `Authorization: Bearer <token>`，且来源地址（`RemoteAddr`）为回环地址（127.0.0.0/8 或 ::1）、令牌常量时间比较一致时，视为已登录，无需 Cookie。令牌错误或来源非回环时按无会话处理（`401 login required`），不计入登录失败锁定。令牌不会出现在日志或任何 API 响应中。注意：Docker 端口映射下请求来源是网桥网关而非回环，所以令牌只在同一主机网络命名空间内（直接运行的进程）有效，容器外访问映射端口仍须用密码登录。同样地，同主机的反向代理会把外部请求变成回环来源，此时本机令牌是唯一屏障：不要把引擎放在同机反向代理之后并泄露令牌。
 - **错误格式**：`{"error": "原因"}`。状态码约定：
   - `400` 参数错误 / 校验失败；
@@ -55,12 +55,14 @@
 端点对象：
 
 ```json
-{"id":"uuid","name":"NAS","kind":"local|s3|webdav|smb","path":"/data","params":{"host":"…"},"secrets":{"pass":"******"}}
+{"id":"uuid","name":"NAS","kind":"local|s3|webdav|smb|sftp","path":"/data","params":{"host":"…"},"secrets":{"pass":"******"}}
 ```
 
 - `kind=local`：`path` 必须是绝对路径。
 - `kind=s3`：`path` 以桶名开头（`bucket/prefix`）。
 - `kind=webdav`、`smb`：具体参数（url、host、share、user 等）放在 `params`，密码等放在 `secrets`，连接时校验。
+- `kind=sftp`：`path` 为服务器上的绝对路径；`params` 为 `host`、`port`（默认 22）、`user`、`key_file`（本节点上的私钥路径）、`host_keys`（已确认的主机密钥）；`secrets` 为 `pass`、`key_file_pass`。密码与私钥至少填一个。
+  没有 `host_keys` 时一律拒绝连接。此时（或服务器密钥与已确认的不符时）测试接口返回 `ok=false` 并带 `hostKey:{"key","fingerprint","changed"}`，由用户核对指纹后把 `key` 填入 `params.host_keys` 再测试。
 
 ### GET /api/endpoints
 → `200 [endpoint…]`。
@@ -125,8 +127,8 @@
 列服务器**本机**目录的子目录（只含目录，跟随符号链接，按名称排序，最多 1000 项）。
 
 - `path` 为空（Docker 下 `/` 等同于空）：
-  - 非 Docker：`/` 的子目录（Windows 目前取系统盘根；其它盘符直接输入路径浏览）。
-  - Docker（`WFS_IN_DOCKER=1`）：读取 `/proc/self/mountinfo`，只列挂载点的第一层目录（如 `/src`、`/backup`、`/data`），排除 `/`、`/proc`、`/sys`、`/dev`、`/etc`、`/usr`、`/bin`、`/sbin`、`/lib*`、`/run`、`/var`；此时响应 `path` 为 `/`，`entries` 的名字不带前导 `/`。读取 mountinfo 失败时响应带 `error`。进入这些目录后不再限制。
+  - 非 Docker：`/` 的子目录。Windows 列盘符（`C:`、`D:`…，响应 `path` 为 `/`），`path=/` 与空相同；进入盘符用 `D:\`。
+  - Docker（`STARFILESYNC_IN_DOCKER=1`）：读取 `/proc/self/mountinfo`，只列挂载点的第一层目录（如 `/src`、`/backup`、`/data`），排除 `/`、`/proc`、`/sys`、`/dev`、`/etc`、`/usr`、`/bin`、`/sbin`、`/lib*`、`/run`、`/var`；此时响应 `path` 为 `/`，`entries` 的名字不带前导 `/`。读取 mountinfo 失败时响应带 `error`。进入这些目录后不再限制。
 - `path` 非空：必须是绝对路径，否则 `400`。
 - 目录不存在 → `200` + `notFound:true`；读取失败（权限等）→ `200` + `error`。
 
@@ -145,10 +147,13 @@
 仓库对象：
 
 ```json
-{"id":"uuid","name":"r1","endpointId":"…","subPath":"kopia","maintainer":false,"createdAt":"…","retentionWarning":false}
+{"id":"uuid","name":"r1","endpointId":"…","subPath":"kopia","maintainer":false,"createdAt":"…","retentionWarning":false,"lastVerify":{"at":"…","ok":true,"message":"…"},"busy":false}
 ```
 
-`retentionWarning` 为 true 表示仓库全局保留策略不是永久保留（wfs 任务仍按任务设置保留）。
+`lastVerify` 是最近一次完整性校验（从未校验过为 null）；`busy` 表示正在维护或校验。由本节点维护的仓库每周自动校验一次，未通过时每天重试并发通知；
+`POST /api/repos/{id}/verify` 立即校验（202；已在进行时 409）。校验会遍历全部版本并完整读取约 5% 的文件，期间同一仓库的备份排队等待。
+
+`retentionWarning` 为 true 表示仓库全局保留策略不是永久保留（starfilesync 任务仍按任务设置保留）。
 
 ### GET /api/repos
 → `200 [repo…]`。该字段按仓库并行检查，不可达仓库最多等 3 秒并缓存失败结果 5 分钟。
@@ -217,12 +222,13 @@
   "watch":false,
   "schedule":{"kind":"manual|daily|weekly|interval|cron","at":"HH:MM","weekday":0,"hours":0,"cron":""},
   "excludes":[],
-  "retention":{"keepLatest":0,"keepDaily":0,"keepWeekly":0,"keepMonthly":0},
+  "retention":{"keepLatest":0,"keepHourly":0,"keepDaily":0,"keepWeekly":0,"keepMonthly":0},
   "enabled":true
 }
 ```
 
 - `mode` 空按 `backup`。`sourceEndpointId` 为空表示本机源，`sourcePath` 必须是绝对路径；非空表示远端源，`sourcePath` 为端点内子路径，且不支持 `watch`。
+- `sourcePaths`（仅 backup，可选）：多个本机目录或文件备份进同一份快照，此时 `sourcePath`、`sourceEndpointId` 必须为空，且不支持 `watch`。快照中按原路径分层（`D:\\Develop` → `D/Develop`），`excludes` 相对这个根书写（如 `/D/Develop/SDK`）。来源之间不能重复或互相包含。某个来源不存在时跳过它，运行记为 partial。
 - backup：`targetRepoIds` 非空且不重复，`mirrorTargets` 必须为空；`retention` 为 null 表示不另设保留。
 - mirror：`mirrorTargets` 非空，`targetRepoIds` 必须为空；`mirror` 缺省补默认值（`deleteMinFiles` 50、`deleteRatio` 0.1）；`deleteRatio` ∈ (0,1]（0 表示默认），`trashDays` ∈ 0..3650。
 - `schedule` 校验失败 → `400`。

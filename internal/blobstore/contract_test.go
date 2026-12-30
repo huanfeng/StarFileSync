@@ -16,7 +16,7 @@ import (
 	kopiawebdav "github.com/kopia/kopia/repo/blob/webdav"
 	"golang.org/x/net/webdav"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // ---- 测试用 blob.Bytes / blob.OutputBuffer（kopia 的 gather 包是 internal，无法引入）----
@@ -276,7 +276,7 @@ func TestContract_WebDAVSharded(t *testing.T) {
 	}
 	defer st.Close(context.Background())
 	// sharded 存储外面套了 retrying 包装，不能再断言具体类型，改看 DisplayName。
-	if _, native := st.(*nativeStorage); native || !strings.HasPrefix(st.DisplayName(), "wfs-rclone:") {
+	if _, native := st.(*nativeStorage); native || !strings.HasPrefix(st.DisplayName(), "starfilesync-rclone:") {
 		t.Fatalf("webdav endpoint storage = %T (%s), want retrying-wrapped sharded storage", st, st.DisplayName())
 	}
 	runContract(t, st, true)

@@ -1,9 +1,8 @@
 import { Fragment, useState } from 'react'
+import { Button, Card, TopBar } from '@star/ui'
 import type { Run } from '../api'
 import { formatBytes, formatTime } from '../components/format'
 import { StatusBadge } from '../components/StatusBadge'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
 import { useEndpoints, useRepos, useRuns, useTasks } from '../lib/queries'
 
 const PAGE = 50
@@ -30,14 +29,15 @@ export function Runs() {
   const loadError = runs.error ?? tasks.error
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
+      <TopBar title="运行记录" />
       {loadError && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <div role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           加载失败：{loadError.message}
         </div>
       )}
       <Card className="overflow-x-auto">
-        <table className="w-full text-sm">
+        <table className="w-full whitespace-nowrap text-sm">
           <thead className="border-b border-border text-left text-xs text-muted">
             <tr>
               {['任务', '目标', '状态', '开始', '结束', '文件', '大小', '错误'].map((h) => (
@@ -72,7 +72,7 @@ export function Runs() {
                 </tr>
                 {open === r.id && (
                   <tr className="border-b border-border bg-surface-2">
-                    <td colSpan={9} className="px-3 py-2">
+                    <td colSpan={9} className="px-3 py-2 whitespace-normal">
                       {r.message && <p className="mb-2 whitespace-pre-wrap">{r.message}</p>}
                       {r.failedPaths.length > 0 && (
                         <ul className="list-disc pl-5 font-mono text-xs text-muted">

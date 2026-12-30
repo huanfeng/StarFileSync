@@ -105,7 +105,7 @@ func TestWatch_ExcludesIgnored(t *testing.T) {
 
 	os.WriteFile(filepath.Join(root, "node_modules", "x", "f"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(root, "keep", "a.tmp"), []byte("x"), 0o644)
-	os.MkdirAll(filepath.Join(root, ".wfs-trash", "d"), 0o755)
+	os.MkdirAll(filepath.Join(root, ".starfilesync-trash", "d"), 0o755)
 	time.Sleep(600 * time.Millisecond)
 	if got := n.Load(); got != 0 {
 		t.Fatalf("excluded changes fired %d times", got)

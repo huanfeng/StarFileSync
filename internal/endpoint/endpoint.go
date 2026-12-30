@@ -15,6 +15,7 @@ const (
 	KindS3     Kind = "s3"
 	KindWebDAV Kind = "webdav"
 	KindSMB    Kind = "smb"
+	KindSFTP   Kind = "sftp"
 )
 
 // Mask 是敏感信息的脱敏占位符。
@@ -25,7 +26,7 @@ type Endpoint struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
 	Kind    Kind              `json:"kind"`
-	Path    string            `json:"path"`   // local 绝对路径；s3 为 bucket/prefix；webdav/smb 为根下路径（smb 为 share/path）
+	Path    string            `json:"path"`   // local 绝对路径；s3 为 bucket/prefix；webdav/smb 为根下路径（smb 为 share/path）；sftp 为服务器上的绝对路径
 	Params  map[string]string `json:"params"` // 非敏感参数
 	Secrets map[string]string `json:"-"`      // 敏感参数
 }
@@ -47,6 +48,16 @@ func (e Endpoint) Validate() error {
 		}
 	case KindWebDAV, KindSMB:
 		// 具体参数在连接时校验
+	case KindSFTP:
+		if strings.TrimSpace(e.Params["host"]) == "" {
+			return fmt.Errorf("endpoint %q: sftp host is required", e.Name)
+		}
+		if strings.TrimSpace(e.Params["user"]) == "" {
+			return fmt.Errorf("endpoint %q: sftp user is required", e.Name)
+		}
+		if e.Secrets["pass"] == "" && strings.TrimSpace(e.Params["key_file"]) == "" {
+			return fmt.Errorf("endpoint %q: sftp needs a password or a private key file", e.Name)
+		}
 	default:
 		return fmt.Errorf("endpoint %q: unknown kind %q", e.Name, e.Kind)
 	}

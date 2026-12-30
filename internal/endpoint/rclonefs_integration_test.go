@@ -17,27 +17,27 @@ import (
 func itEndpoints(t *testing.T) map[string]Endpoint {
 	t.Helper()
 	eps := map[string]Endpoint{}
-	if ep := os.Getenv("WFS_IT_S3_ENDPOINT"); ep != "" {
+	if ep := os.Getenv("STARFILESYNC_IT_S3_ENDPOINT"); ep != "" {
 		eps["s3"] = Endpoint{ID: "it-s3", Name: "it-s3", Kind: KindS3,
-			Path: os.Getenv("WFS_IT_S3_BUCKET") + "/wfs-it",
+			Path: os.Getenv("STARFILESYNC_IT_S3_BUCKET") + "/starfilesync-it",
 			Params: map[string]string{"provider": "Minio", "endpoint": ep, "env_auth": "false",
-				"access_key_id": os.Getenv("WFS_IT_S3_ACCESS_KEY"), "region": "us-east-1"},
-			Secrets: map[string]string{"secret_access_key": os.Getenv("WFS_IT_S3_SECRET_KEY")}}
+				"access_key_id": os.Getenv("STARFILESYNC_IT_S3_ACCESS_KEY"), "region": "us-east-1"},
+			Secrets: map[string]string{"secret_access_key": os.Getenv("STARFILESYNC_IT_S3_SECRET_KEY")}}
 	}
-	if u := os.Getenv("WFS_IT_WEBDAV_URL"); u != "" {
-		eps["webdav"] = Endpoint{ID: "it-webdav", Name: "it-webdav", Kind: KindWebDAV, Path: "wfs-it",
-			Params:  map[string]string{"url": u, "vendor": "other", "user": os.Getenv("WFS_IT_WEBDAV_USER")},
-			Secrets: map[string]string{"pass": os.Getenv("WFS_IT_WEBDAV_PASS")}}
+	if u := os.Getenv("STARFILESYNC_IT_WEBDAV_URL"); u != "" {
+		eps["webdav"] = Endpoint{ID: "it-webdav", Name: "it-webdav", Kind: KindWebDAV, Path: "starfilesync-it",
+			Params:  map[string]string{"url": u, "vendor": "other", "user": os.Getenv("STARFILESYNC_IT_WEBDAV_USER")},
+			Secrets: map[string]string{"pass": os.Getenv("STARFILESYNC_IT_WEBDAV_PASS")}}
 	}
-	if h := os.Getenv("WFS_IT_SMB_HOST"); h != "" {
-		params := map[string]string{"host": h, "user": os.Getenv("WFS_IT_SMB_USER")}
-		if p := os.Getenv("WFS_IT_SMB_PORT"); p != "" {
+	if h := os.Getenv("STARFILESYNC_IT_SMB_HOST"); h != "" {
+		params := map[string]string{"host": h, "user": os.Getenv("STARFILESYNC_IT_SMB_USER")}
+		if p := os.Getenv("STARFILESYNC_IT_SMB_PORT"); p != "" {
 			params["port"] = p
 		}
 		eps["smb"] = Endpoint{ID: "it-smb", Name: "it-smb", Kind: KindSMB,
-			Path:    os.Getenv("WFS_IT_SMB_SHARE") + "/wfs-it",
+			Path:    os.Getenv("STARFILESYNC_IT_SMB_SHARE") + "/starfilesync-it",
 			Params:  params,
-			Secrets: map[string]string{"pass": os.Getenv("WFS_IT_SMB_PASS")}}
+			Secrets: map[string]string{"pass": os.Getenv("STARFILESYNC_IT_SMB_PASS")}}
 	}
 	return eps
 }
@@ -47,7 +47,7 @@ func TestIntegration_Backends(t *testing.T) {
 	for _, k := range []string{"s3", "webdav", "smb"} {
 		e, ok := eps[k]
 		if !ok {
-			t.Run(k, func(t *testing.T) { t.Skipf("WFS_IT_%s_* not set", k) })
+			t.Run(k, func(t *testing.T) { t.Skipf("STARFILESYNC_IT_%s_* not set", k) })
 			continue
 		}
 		t.Run(k, func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestIntegration_Backends(t *testing.T) {
 			if _, err := Probe(ctx, e); err != nil {
 				t.Fatal(err)
 			}
-			data := []byte("wfs integration")
+			data := []byte("starfilesync integration")
 			info := object.NewStaticObjectInfo("probe.txt", time.Now(), int64(len(data)), true, nil, nil)
 			if _, err := f.Put(ctx, bytes.NewReader(data), info); err != nil {
 				t.Fatalf("put: %v", err)

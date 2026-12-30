@@ -19,7 +19,12 @@ export function useEndpoints() {
 }
 
 export function useRepos() {
-  return useQuery({ queryKey: qk.repos, queryFn: api.listRepos })
+  return useQuery({
+    queryKey: qk.repos,
+    queryFn: api.listRepos,
+    // 校验或维护进行中时轮询，结束后自动更新结果
+    refetchInterval: (q) => (q.state.data?.some((r) => r.busy) ? 3000 : false),
+  })
 }
 
 export function useTasks() {

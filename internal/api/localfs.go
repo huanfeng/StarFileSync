@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 const mountInfoPath = "/proc/self/mountinfo"
@@ -77,10 +77,18 @@ func unescapeMount(s string) string {
 
 // listLocalDirs 列服务器本机目录 path 的子目录（只含目录，跟随符号链接，按名称排序）。
 // path 为空（Docker 下 "/" 等同于空）时列根：Docker 下为 dockerRoots(mountinfo)，否则为 "/" 的子目录
-// （Windows 不枚举盘符，空路径同样按 filepath 根处理；输入盘符路径如 C:\ 仍可浏览）。
+// （Windows 列盘符，"/" 与空路径相同）。
 // path 非空必须是绝对路径，否则返回错误（调用方按 400 处理）。
 // 目录不存在 → NotFound；读取失败 → Error（均不作为 error 返回）。
 func listLocalDirs(path string, inDocker bool, mountinfo string, limit int) (dirListing, error) {
+	if runtime.GOOS == "windows" && (path == "" || path == "/" || path == `\`) {
+		names, err := listDrives()
+		l := capListing("/", names, limit)
+		if err != nil {
+			l.Error = "读取盘符失败：" + err.Error()
+		}
+		return l, nil
+	}
 	if path == "" || (inDocker && filepath.Clean(path) == "/") {
 		if inDocker {
 			names := make([]string, 0)
@@ -89,10 +97,7 @@ func listLocalDirs(path string, inDocker bool, mountinfo string, limit int) (dir
 			}
 			return capListing("/", names, limit), nil
 		}
-		path = string(filepath.Separator)
-		if runtime.GOOS == "windows" {
-			path = filepath.VolumeName(os.Getenv("SystemDrive")) + `\`
-		}
+		path = "/"
 	}
 	if !filepath.IsAbs(path) {
 		return dirListing{}, badf("本机路径必须是绝对路径")
@@ -123,6 +128,17 @@ func listLocalDirs(path string, inDocker bool, mountinfo string, limit int) (dir
 	return capListing(path, names, limit), nil
 }
 
+// drivesFromMask 把盘符位图（最低位为 A:）转成盘符列表。
+func drivesFromMask(mask uint32) []string {
+	out := []string{}
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) != 0 {
+			out = append(out, string(rune('A'+i))+":")
+		}
+	}
+	return out
+}
+
 func capListing(path string, names []string, limit int) dirListing {
 	truncated := false
 	if limit > 0 && len(names) > limit {
@@ -131,7 +147,7 @@ func capListing(path string, names []string, limit int) dirListing {
 	return newListing(path, names, truncated)
 }
 
-func inDocker() bool { return os.Getenv("WFS_IN_DOCKER") == "1" }
+func inDocker() bool { return os.Getenv("STARFILESYNC_IN_DOCKER") == "1" }
 
 func readMountinfo() (string, error) {
 	b, err := os.ReadFile(mountInfoPath)

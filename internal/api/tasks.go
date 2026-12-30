@@ -5,18 +5,20 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/google/uuid"
 
-	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/schedule"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/backup"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type retentionDTO struct {
 	KeepLatest  int `json:"keepLatest"`
+	KeepHourly  int `json:"keepHourly"`
 	KeepDaily   int `json:"keepDaily"`
 	KeepWeekly  int `json:"keepWeekly"`
 	KeepMonthly int `json:"keepMonthly"`
@@ -39,6 +41,7 @@ type taskDTO struct {
 	Mode             string            `json:"mode"`
 	SourceEndpointID string            `json:"sourceEndpointId"`
 	SourcePath       string            `json:"sourcePath"`
+	SourcePaths      []string          `json:"sourcePaths"` // 非空为多源任务（本机目录或文件），此时 sourcePath 为空
 	TargetRepoIDs    []string          `json:"targetRepoIds"`
 	MirrorTargets    []mirrorTargetDTO `json:"mirrorTargets"`
 	Mirror           mirrorOptionsDTO  `json:"mirror"` // 已补默认值（50 / 0.1）
@@ -56,6 +59,7 @@ func toTaskDTO(t store.Task) taskDTO {
 	}
 	o := t.Mirror.WithDefaults()
 	d := taskDTO{ID: t.ID, Name: t.Name, Mode: string(mode), SourceEndpointID: t.SourceEndpointID, SourcePath: t.SourcePath,
+		SourcePaths:   append([]string{}, t.SourcePaths...),
 		TargetRepoIDs: t.TargetRepoIDs, MirrorTargets: make([]mirrorTargetDTO, 0, len(t.MirrorTargets)),
 		Mirror: mirrorOptionsDTO{o.DeleteMinFiles, o.DeleteRatio, o.TrashDays}, Watch: t.Watch,
 		Schedule: t.Schedule, Excludes: t.Excludes, Enabled: t.Enabled}
@@ -69,7 +73,7 @@ func toTaskDTO(t store.Task) taskDTO {
 		d.Excludes = []string{}
 	}
 	if t.Retention != nil {
-		d.Retention = &retentionDTO{t.Retention.KeepLatest, t.Retention.KeepDaily, t.Retention.KeepWeekly, t.Retention.KeepMonthly}
+		d.Retention = &retentionDTO{t.Retention.KeepLatest, t.Retention.KeepHourly, t.Retention.KeepDaily, t.Retention.KeepWeekly, t.Retention.KeepMonthly}
 	}
 	return d
 }
@@ -79,6 +83,7 @@ type taskReq struct {
 	Mode             string            `json:"mode"` // 空按 backup
 	SourceEndpointID string            `json:"sourceEndpointId"`
 	SourcePath       string            `json:"sourcePath"`
+	SourcePaths      []string          `json:"sourcePaths"` // 非空为多源任务（本机目录或文件），此时 sourcePath 为空
 	TargetRepoIDs    []string          `json:"targetRepoIds"`
 	MirrorTargets    []mirrorTargetDTO `json:"mirrorTargets"`
 	Mirror           *mirrorOptionsDTO `json:"mirror"`
@@ -108,7 +113,11 @@ func (s *Server) buildTask(ctx context.Context, q taskReq, id string) (store.Tas
 
 	// 源
 	var srcLoc location
-	if q.SourceEndpointID == "" {
+	if len(q.SourcePaths) > 0 {
+		if err := buildMultiSource(q, &t); err != nil {
+			return t, err
+		}
+	} else if q.SourceEndpointID == "" {
 		if !filepath.IsAbs(q.SourcePath) {
 			return t, badf("sourcePath must be an absolute path")
 		}
@@ -147,7 +156,41 @@ func (s *Server) buildTask(ctx context.Context, q taskReq, id string) (store.Tas
 	if err != nil {
 		return t, err
 	}
-	return t, s.checkMirrorVsSources(ctx, t, srcLoc, others)
+	return t, s.checkMirrorVsSources(ctx, t, s.sourceLocations(ctx, t), others)
+}
+
+// buildMultiSource 校验多源任务的来源列表：只支持备份模式的本机路径，来源之间不能重复或互相包含。
+func buildMultiSource(q taskReq, t *store.Task) error {
+	switch {
+	case t.Mode != store.ModeBackup:
+		return badf("sourcePaths is only allowed for backup tasks")
+	case q.SourcePath != "" || q.SourceEndpointID != "":
+		return badf("sourcePaths cannot be combined with sourcePath or sourceEndpointId")
+	case q.Watch:
+		return badf("watch is not supported with sourcePaths")
+	}
+	var locs []location
+	for _, p := range q.SourcePaths {
+		if !filepath.IsAbs(p) {
+			return badf("sourcePaths: %q must be an absolute path", p)
+		}
+		p = filepath.Clean(p)
+		if len(backup.SourceSegments(p)) == 0 {
+			return badf("sourcePaths: %q cannot be used here, use sourcePath instead", p)
+		}
+		loc := localLocation(p)
+		if runtime.GOOS == "windows" {
+			loc.path = strings.ToLower(loc.path)
+		}
+		for i, prev := range locs {
+			if prev.overlaps(loc) {
+				return badf("sourcePaths: %q overlaps %q", p, t.SourcePaths[i])
+			}
+		}
+		locs = append(locs, loc)
+		t.SourcePaths = append(t.SourcePaths, p)
+	}
+	return nil
 }
 
 func (s *Server) buildBackup(ctx context.Context, q taskReq, t *store.Task, others []store.Task) error {
@@ -169,10 +212,10 @@ func (s *Server) buildBackup(ctx context.Context, q taskReq, t *store.Task, othe
 	}
 	t.TargetRepoIDs = q.TargetRepoIDs
 	if rt := q.Retention; rt != nil {
-		if rt.KeepLatest < 0 || rt.KeepDaily < 0 || rt.KeepWeekly < 0 || rt.KeepMonthly < 0 {
+		if rt.KeepLatest < 0 || rt.KeepHourly < 0 || rt.KeepDaily < 0 || rt.KeepWeekly < 0 || rt.KeepMonthly < 0 {
 			return badf("retention values must not be negative")
 		}
-		t.Retention = &store.Retention{KeepLatest: rt.KeepLatest, KeepDaily: rt.KeepDaily, KeepWeekly: rt.KeepWeekly, KeepMonthly: rt.KeepMonthly}
+		t.Retention = &store.Retention{KeepLatest: rt.KeepLatest, KeepHourly: rt.KeepHourly, KeepDaily: rt.KeepDaily, KeepWeekly: rt.KeepWeekly, KeepMonthly: rt.KeepMonthly}
 	}
 	key, err := backup.TaskSourceKey(ctx, s.d.Repos, *t)
 	if err != nil {

@@ -19,13 +19,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/backup"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/mirror"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/schedule"
-	"github.com/huanfeng/wind-filesync/internal/store"
-	"github.com/huanfeng/wind-filesync/internal/watch"
+	"github.com/huanfeng/starfilesync/internal/backup"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/mirror"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/watch"
 )
 
 const (
@@ -43,6 +43,8 @@ const (
 	// runsKeepPerTask 是每个任务保留的运行记录条数：频繁运行的任务（如监听活跃目录，
 	// 最快每 30 秒一次）否则会让 runs 表无限增长。
 	runsKeepPerTask = 1000
+	// verifyInterval 是同一仓库两次完整性校验之间的间隔。
+	verifyInterval = 7 * 24 * time.Hour
 )
 
 // 监听相关的可替换变量（测试中缩短）。
@@ -82,6 +84,9 @@ type Event struct {
 	// PrevStatus 是该任务在这个目标上的上一次运行状态（没有则为空），用于判断是否恢复。
 	// 内存中按 端点+子路径 区分镜像目标；进程启动后的第一次只能从运行记录按 端点 ID 查找。
 	PrevStatus string
+	// Verify 为 true 表示这是备份库完整性校验的结果而不是任务运行：Task 只有 Name（备份库名），
+	// TargetKind 为 TargetRepo。
+	Verify bool
 }
 
 // TaskStatus 是任务的运行时状态，供 API 和托盘使用。
@@ -114,6 +119,7 @@ type Runner struct {
 	mirrorExec mirrorExecFunc
 	retain     func(ctx context.Context, t store.Task, repoID string) (int, error)
 	maintain   func(ctx context.Context, repoID string) error
+	verify     func(ctx context.Context, repoID string) (backup.VerifyResult, error)
 
 	// events 是事件队列（容量 eventBuffer），由 Start 启动的单个 goroutine 分发给订阅者。
 	events chan Event
@@ -198,6 +204,9 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		},
 		maintain: func(ctx context.Context, repoID string) error {
 			return backup.Maintain(ctx, m, repoID)
+		},
+		verify: func(ctx context.Context, repoID string) (backup.VerifyResult, error) {
+			return backup.Verify(ctx, m, repoID, backup.VerifyReadPercent)
 		},
 		reload:       make(chan struct{}, 1),
 		events:       make(chan Event, eventBuffer),
@@ -1080,6 +1089,9 @@ func (r *Runner) maintainDue(ctx context.Context) {
 		go func(id string) {
 			defer r.wg.Done()
 			r.runMaintenance(ctx, id)
+			if r.verifyDue(ctx, id) {
+				r.runVerify(ctx, id)
+			}
 			r.mu.Lock()
 			delete(r.maintRunning, id)
 			r.mu.Unlock()

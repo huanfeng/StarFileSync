@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Button, Card, Field, Input } from '@star/ui'
 import { api } from '../api'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { Field } from '../components/ui/field'
-import { LogoMark } from '../components/shell/Logo'
-import { Input } from '../components/ui/input'
+import { Logo } from '../components/Logo'
 
 function AuthShell({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-bg p-4 text-text">
-      <Card className="w-full max-w-sm p-6">
-        <LogoMark className="mx-auto mb-3 size-10 text-accent" />
-        <h1 className="mb-4 text-center text-lg font-semibold">{title}</h1>
+    <div className="flex min-h-dvh items-center justify-center bg-bg p-4 text-text">
+      <Card className="w-full max-w-sm p-6 shadow-md">
+        <div className="mb-4 flex justify-center">
+          <Logo withText={false} className="scale-125" />
+        </div>
+        <h1 className="mb-5 text-center text-lg font-semibold">{title}</h1>
         {children}
       </Card>
     </div>
@@ -38,9 +37,9 @@ export function Setup() {
   }
   return (
     <AuthShell title="设置管理员密码">
-      <form onSubmit={submit} className="flex flex-col gap-3">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         {err && (
-          <div role="alert" className="rounded-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <div role="alert" className="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
             {err}
           </div>
         )}
@@ -50,7 +49,7 @@ export function Setup() {
         <Field label="确认密码">
           <Input id="pw2" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
         </Field>
-        <Button type="submit" variant="primary" className="w-full">
+        <Button type="submit" variant="primary" size="lg" className="w-full">
           完成设置
         </Button>
       </form>
@@ -78,10 +77,10 @@ export function Login() {
     }
   }
   return (
-    <AuthShell title="登录 wind-filesync">
-      <form onSubmit={submit} className="flex flex-col gap-3">
+    <AuthShell title="登录 StarFileSync">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         {err && (
-          <div role="alert" className="rounded-sm border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <div role="alert" className="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
             {err}
           </div>
         )}
@@ -94,8 +93,8 @@ export function Login() {
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           保持登录（30 天）
         </label>
-        <p className="-mt-1 text-xs text-muted">服务重启后需重新登录</p>
-        <Button type="submit" variant="primary" className="w-full">
+        <p className="-mt-2 text-xs text-muted">服务重启后需重新登录</p>
+        <Button type="submit" variant="primary" size="lg" className="w-full">
           登录
         </Button>
       </form>

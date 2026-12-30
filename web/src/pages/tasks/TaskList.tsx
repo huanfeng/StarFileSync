@@ -3,16 +3,13 @@ import { FolderSearch, Pencil, Play, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
+import { Badge, Button, Card, TopBar, TruncateText, useConfirm } from '@star/ui'
 import { api, type Endpoint, type Repo, type Task } from '../../api'
-import { Badge } from '../../components/ui/badge'
-import { Button } from '../../components/ui/button'
-import { Card } from '../../components/ui/card'
-import { useConfirm } from '../../components/ui/confirm'
-import { Tooltip } from '../../components/ui/tooltip'
 import { qk, useEndpoints, useRepos, useTasks } from '../../lib/queries'
-import { describeSchedule } from './wizardModel'
+import { describeSchedule, sourcesText } from './wizardModel'
 
 function sourceText(t: Task, endpoints: Endpoint[]): string {
+  if (t.sourcePaths?.length) return sourcesText(t.sourcePaths)
   if (!t.sourceEndpointId) return t.sourcePath
   const name = endpoints.find((e) => e.id === t.sourceEndpointId)?.name ?? t.sourceEndpointId
   return `${name}:/${t.sourcePath.replace(/^\/+/, '')}`
@@ -42,7 +39,7 @@ function Targets({ t, endpoints, repos }: { t: Task; endpoints: Endpoint[]; repo
 export function TaskList() {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const confirm = useConfirm()
+  const { confirm: ask, confirmNode } = useConfirm()
   const tasks = useTasks()
   const endpoints = useEndpoints()
   const repos = useRepos()
@@ -59,13 +56,13 @@ export function TaskList() {
   }
 
   async function remove(t: Task) {
-    const ok = await confirm({
+    const ok = await ask({
       title: `删除任务「${t.name}」？`,
-      description:
+      body:
         t.mode === 'backup'
           ? '只删除任务本身，备份库和其中的历史版本都会保留。'
           : '只删除任务本身，不会删除镜像目标里的文件。',
-      confirmText: '删除',
+      confirmLabel: '删除',
       danger: true,
     })
     if (!ok) return
@@ -84,7 +81,9 @@ export function TaskList() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+      <TopBar title="任务" />
+      {confirmNode}
+      <div className="flex items-center justify-between gap-x-4 gap-y-3 max-sm:flex-col max-sm:items-start">
         <p className="text-sm text-muted">备份保留多个历史版本；镜像使目标与源保持一致。</p>
         <Button variant="primary" onClick={() => navigate('/tasks/new')}>
           <Plus className="size-4" />
@@ -93,7 +92,7 @@ export function TaskList() {
       </div>
 
       {(error || loadError) && (
-        <div role="alert" className="flex items-start gap-2 rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <div role="alert" className="flex items-start gap-2 rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           <span className="flex-1">{error ?? `加载失败：${loadError?.message}`}</span>
           {error && (
             <button type="button" aria-label="关闭提示" onClick={() => setError(null)}>
@@ -115,7 +114,7 @@ export function TaskList() {
         </Card>
       ) : (
         <Card className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full whitespace-nowrap text-sm">
             <thead className="border-b border-border text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">名称</th>
@@ -134,8 +133,8 @@ export function TaskList() {
                   <td className="px-3 py-2">
                     <Badge tone={t.mode === 'mirror' ? 'accent' : 'neutral'}>{t.mode === 'mirror' ? '镜像' : '备份'}</Badge>
                   </td>
-                  <td className="max-w-48 truncate px-3 py-2 font-mono text-xs" title={sourceText(t, endpoints.data ?? [])}>
-                    {sourceText(t, endpoints.data ?? [])}
+                  <td className="max-w-48 px-3 py-2 font-mono text-xs">
+                    <TruncateText className="truncate">{sourceText(t, endpoints.data ?? [])}</TruncateText>
                   </td>
                   <td className="px-3 py-2">
                     <Targets t={t} endpoints={endpoints.data ?? []} repos={repos.data ?? []} />
@@ -177,10 +176,8 @@ export function TaskList() {
 
 function RowAction({ label, onClick, children }: { label: string; onClick(): void; children: ReactNode }) {
   return (
-    <Tooltip content={label}>
-      <Button size="icon" variant="ghost" aria-label={label} onClick={onClick}>
-        {children}
-      </Button>
-    </Tooltip>
+    <Button size="icon" variant="ghost" aria-label={label} tooltip={label} onClick={onClick}>
+      {children}
+    </Button>
   )
 }
