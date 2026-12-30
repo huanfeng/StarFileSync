@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -187,6 +189,35 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"needsSetup": err != nil})
 }
 
+func storeAdminPassword(ctx context.Context, st *store.Store, pw string) error {
+	if len(pw) < minPasswordLen || len(pw) > maxPasswordLen {
+		return badf("password must be %d-%d bytes", minPasswordLen, maxPasswordLen)
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	return st.SetSetting(ctx, adminHashKey, string(h))
+}
+
+// EnsureAdmin 在尚未设置管理员时用 pw 完成初始化，返回是否写入。已设置过则不改动：
+// 用户在界面里改过的密码不会被环境变量里的旧值覆盖。
+// 服务器部署靠它避免「首个访问者设置密码」的窗口。
+func EnsureAdmin(ctx context.Context, st *store.Store, pw string) (bool, error) {
+	if pw == "" {
+		return false, nil
+	}
+	if _, err := st.GetSetting(ctx, adminHashKey); err == nil {
+		return false, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	if err := storeAdminPassword(ctx, st, pw); err != nil {
+		return false, fmt.Errorf("预设的管理员初始密码: %w", err)
+	}
+	return true, nil
+}
+
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	var req passwordReq
 	if err := decode(w, r, &req); err != nil {
@@ -202,16 +233,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if len(req.Password) < minPasswordLen || len(req.Password) > maxPasswordLen {
-		writeErr(w, badf("password must be %d-%d bytes", minPasswordLen, maxPasswordLen))
-		return
-	}
-	h, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	if err := s.d.Store.SetSetting(r.Context(), adminHashKey, string(h)); err != nil {
+	if err := storeAdminPassword(r.Context(), s.d.Store, req.Password); err != nil {
 		writeErr(w, err)
 		return
 	}

@@ -1,6 +1,6 @@
 .PHONY: test it web build docker tray
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell cat VERSION)-dev+$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 test:
 	go test ./...

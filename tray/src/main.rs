@@ -8,11 +8,15 @@
 
 #[cfg(windows)]
 mod autostart;
+mod brand;
 mod client;
 mod engine;
 mod icon;
 mod panel;
 mod state;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -241,6 +245,8 @@ fn build_tray(
         }),
     ];
     menu.append(&mut settings);
+    #[cfg(windows)]
+    menu.push(update_item(tx));
     menu.push(TrayMenuItem::separator());
     menu.push(TrayMenuItem::item("退出", |ctx| ctx.quit()));
     Tray::new()
@@ -249,6 +255,47 @@ fn build_tray(
         .on_left_click(move |ctx| ctx.open_window(panel::window(view, u1.clone())))
         .on_notification_click(move |_ctx, _tag| windui::platform::open_url(&u2))
         .menu(menu)
+}
+
+/// 「检查更新」：第一次点只检查并通知结果，发现新版本后再点一次才安装。
+#[cfg(windows)]
+fn update_item(tx: &Sender<Msg>) -> TrayMenuItem {
+    let tx = tx.clone();
+    let found: Arc<Mutex<Option<String>>> = Arc::default();
+    TrayMenuItem::item("检查更新", move |_ctx| {
+        let (tx, found) = (tx.clone(), found.clone());
+        std::thread::spawn(move || {
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
+            // 持锁到检查结束：连点时后一次等前一次的结果，不会重复安装。
+            let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+            let (title, body) = if let Some(v) = found.take() {
+                match update::install(&exe) {
+                    Ok(()) => return,
+                    Err(e) => (format!("更新到 {v} 失败"), e.to_string()),
+                }
+            } else {
+                match update::check() {
+                    Err(e) => ("检查更新失败".into(), e),
+                    Ok(None) => (
+                        "已是最新版本".into(),
+                        format!("当前版本 {}", update::VERSION),
+                    ),
+                    Ok(Some(v)) if update::is_scoop(&exe) => (
+                        format!("发现新版本 {v}"),
+                        "请先退出托盘，再运行 scoop update starfilesync".into(),
+                    ),
+                    Ok(Some(v)) => {
+                        let title = format!("发现新版本 {v}");
+                        *found = Some(v);
+                        (title, "再点一次「检查更新」即可安装，期间托盘会重启".into())
+                    }
+                }
+            };
+            let _ = tx.send(Msg::Notice { title, body });
+        });
+    })
 }
 
 /// UI 线程上的托盘显示状态：只在变化时换图标 / 提示。

@@ -27,6 +27,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println(version)
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "错误:", err)
 		os.Exit(1)
@@ -56,6 +60,16 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+
+	pw, err := config.InitialPassword(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if set, err := api.EnsureAdmin(context.Background(), st, pw); err != nil {
+		return err
+	} else if set {
+		slog.Info("已按预设的初始密码完成管理员设置，请登录后修改")
+	}
 
 	// settings 中的 node_name 优先于 --node-name。
 	name, err := api.ResolveNodeName(context.Background(), st, cfg.NodeName)
