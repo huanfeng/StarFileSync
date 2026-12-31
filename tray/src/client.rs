@@ -219,10 +219,25 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let mut buf = vec![0u8; 8192];
-            let n = s.read(&mut buf).unwrap();
-            tx.send(String::from_utf8_lossy(&buf[..n]).into_owned())
-                .unwrap();
+            // 请求头与正文可能分两次到达；没读完就关连接，Windows 会直接重置它。
+            let mut req = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let want = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    body.len() >= want
+                });
+                if n == 0 || done {
+                    break;
+                }
+            }
+            tx.send(String::from_utf8_lossy(&req).into_owned()).unwrap();
             s.write_all(response.as_bytes()).unwrap();
         });
         (addr, rx)

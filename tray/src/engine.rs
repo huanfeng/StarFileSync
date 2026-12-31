@@ -404,12 +404,18 @@ mod tests {
             std::fs::read(dir.join("engine.log")).unwrap(),
             b"one\ntwo\n"
         );
-        let f = open_log(&dir).unwrap();
-        f.set_len(LOG_MAX + 1).unwrap();
-        drop(f);
-        open_log(&dir).unwrap().write_all(b"new\n").unwrap();
-        assert_eq!(std::fs::read(dir.join("engine.log")).unwrap(), b"new\n");
-        assert!(dir.join("engine.old.log").is_file());
+        // 轮换两次：第二次要能覆盖已有的 engine.old.log
+        for text in [b"new\n", b"two\n"] {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("engine.log"))
+                .unwrap();
+            f.set_len(LOG_MAX + 1).unwrap();
+            drop(f);
+            open_log(&dir).unwrap().write_all(text).unwrap();
+            assert_eq!(std::fs::read(dir.join("engine.log")).unwrap(), text);
+            assert!(dir.join("engine.old.log").is_file());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
