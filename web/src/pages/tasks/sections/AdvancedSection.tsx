@@ -1,15 +1,13 @@
 import { ChevronRight } from 'lucide-react'
 import { useId, useState } from 'react'
+import { cn, Input, Label, Switch, Textarea } from '@star/ui'
 import type { Retention } from '../../../api'
-import { Field } from '../../../components/ui/field'
-import { Input } from '../../../components/ui/input'
-import { Label } from '../../../components/ui/label'
-import { Switch } from '../../../components/ui/switch'
-import { cn } from '../../../lib/cn'
-import { advancedErrors, defaultRetention, type WizardState } from '../wizardModel'
+import { FormField } from '../../../components/FormField'
+import { advancedErrors, defaultRetention, multiSources, type WizardState } from '../wizardModel'
 
 const retentionFields: { key: keyof Retention; label: string }[] = [
   { key: 'keepLatest', label: '保留最近 N 个' },
+  { key: 'keepHourly', label: '保留每小时 N 个' },
   { key: 'keepDaily', label: '保留每日 N 个' },
   { key: 'keepWeekly', label: '保留每周 N 个' },
   { key: 'keepMonthly', label: '保留每月 N 个' },
@@ -53,29 +51,33 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
   const percent = Math.round(m.deleteRatio * 10000) / 100
   return (
     <div className="flex flex-col gap-4">
-      <Field label="排除规则" hint="每行一条，例如 *.tmp、node_modules">
-        <textarea
+      <FormField label="排除规则" hint={
+          multiSources(state)
+            ? '每行一条，例如 *.tmp、node_modules。指定某个目录时从盘符或根写起，如 /D/Develop/SDK、/home/me/cache'
+            : '每行一条，例如 *.tmp、node_modules'
+        }>
+        <Textarea
           rows={4}
-          className="w-full rounded-sm border border-border bg-surface px-2.5 py-1.5 font-mono text-sm text-text outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-[var(--ring)]"
+          className="font-mono"
           value={state.excludes.join('\n')}
           onChange={(e) => onChange({ excludes: e.target.value.split('\n') })}
         />
-      </Field>
+      </FormField>
 
       {state.mode === 'mirror' ? (
         <>
           <div className="flex flex-col gap-2">
-            <span className="text-sm font-medium">删除防护</span>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="至少 N 个文件" error={err.deleteMinFiles}>
+            <span className="text-[13px] font-medium">删除防护</span>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label="至少 N 个文件" error={err.deleteMinFiles}>
                 <Input
                   type="number"
                   min={1}
                   value={m.deleteMinFiles}
                   onChange={(e) => onChange({ mirror: { ...m, deleteMinFiles: Number(e.target.value) } })}
                 />
-              </Field>
-              <Field label="且超过 X%" hint="默认 10%" error={err.deleteRatio}>
+              </FormField>
+              <FormField label="且超过 X%" hint="默认 10%" error={err.deleteRatio}>
                 <Input
                   type="number"
                   min={0.1}
@@ -84,16 +86,16 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
                   value={percent}
                   onChange={(e) => onChange({ mirror: { ...m, deleteRatio: Number(e.target.value) / 100 } })}
                 />
-              </Field>
+              </FormField>
             </div>
             <p className="text-xs text-muted">
               计划删除的文件数同时达到「至少 N 个」且超过目标现有文件的 X% 时，任务暂停并等待确认（N 至少为 1，比例须大于
               0；不改动则默认 50 个、10%）
             </p>
           </div>
-          <Field
+          <FormField
             label="回收站保留天数"
-            hint="0 = 关闭回收站；开启后被覆盖或删除的文件保留这么多天（最多 3650）"
+            hint="被覆盖或删除的文件移到目标的 .starfilesync-trash 目录并保留这么多天（最多 3650）；0 = 关闭，直接删除"
             error={err.trashDays}
           >
             <Input
@@ -104,7 +106,7 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
               value={m.trashDays}
               onChange={(e) => onChange({ mirror: { ...m, trashDays: Number(e.target.value) } })}
             />
-          </Field>
+          </FormField>
         </>
       ) : (
         <div className="flex flex-col gap-2">
@@ -119,16 +121,16 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
           {state.retention === null ? (
             <p className="text-xs text-muted">未启用时永久保留所有版本</p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
               {retentionFields.map((f) => (
-                <Field key={f.key} label={f.label}>
+                <FormField key={f.key} label={f.label}>
                   <Input
                     type="number"
                     min={0}
                     value={state.retention![f.key]}
                     onChange={(e) => onChange({ retention: { ...state.retention!, [f.key]: Number(e.target.value) } })}
                   />
-                </Field>
+                </FormField>
               ))}
             </div>
           )}

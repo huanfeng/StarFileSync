@@ -1,10 +1,7 @@
 import { useId, type ReactNode } from 'react'
+import { Field, Input, Label, Switch } from '@star/ui'
 import type { Endpoint } from '../../../api'
-import { Field } from '../../../components/ui/field'
-import { Input } from '../../../components/ui/input'
-import { Label } from '../../../components/ui/label'
-import { Switch } from '../../../components/ui/switch'
-import { describeSchedule, endpointLabel, type WizardState } from '../wizardModel'
+import { describeSchedule, endpointLabel, multiSources, type WizardState } from '../wizardModel'
 import { AdvancedSection } from './AdvancedSection'
 
 export interface SummaryStepProps {
@@ -30,6 +27,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 export function SummaryStep({ state, onChange, endpoints, repoText, runNow, onRunNowChange }: SummaryStepProps) {
   const runId = useId()
   const src = state.source
+  const multi = multiSources(state)
   const local = src.endpointId === ''
   return (
     <div className="flex flex-col gap-4">
@@ -37,11 +35,17 @@ export function SummaryStep({ state, onChange, endpoints, repoText, runNow, onRu
         <Input value={state.name} onChange={(e) => onChange({ name: e.target.value })} />
       </Field>
 
-      <section aria-label="任务汇总" className="rounded-sm border border-border bg-surface-2 px-3 py-1 text-sm">
+      <section aria-label="任务汇总" className="rounded-xl border border-border bg-surface-2 px-4 py-1 text-sm">
         <dl className="divide-y divide-border">
-          <Row label="类型">{state.mode === 'mirror' ? '镜像' : '备份'}</Row>
+          <Row label="类型">{state.mode === 'mirror' ? '镜像（原样文件）' : '备份（多版本）'}</Row>
           <Row label="源">
-            {local ? (
+            {multi ? (
+              <ul className="font-mono">
+                {multi.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            ) : local ? (
               <span className="font-mono">{src.path}</span>
             ) : (
               <>
@@ -71,7 +75,7 @@ export function SummaryStep({ state, onChange, endpoints, repoText, runNow, onRu
           )}
           <Row label="运行计划">
             {describeSchedule(state.schedule)}
-            {local && state.watch && '，文件变化时也会运行'}
+            {local && !multi && state.watch && '，文件变化时也会运行'}
           </Row>
         </dl>
       </section>

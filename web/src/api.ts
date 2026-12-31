@@ -1,4 +1,4 @@
-export type EndpointKind = 'local' | 's3' | 'webdav' | 'smb'
+export type EndpointKind = 'local' | 's3' | 'webdav' | 'smb' | 'sftp'
 
 export interface Endpoint {
   id: string
@@ -11,6 +11,14 @@ export interface Endpoint {
 export type EndpointInput = Omit<Endpoint, 'id'>
 /** 未保存的存储位置配置；编辑时带 id，秘密值为 ****** 表示沿用已存的值 */
 export type EndpointDraft = EndpointInput & { id?: string }
+
+/** 连接测试结果。hostKey 仅 SFTP：尚未确认服务器密钥，或密钥与已确认的不符（changed） */
+export interface ProbeResult {
+  ok: boolean
+  error: string
+  note?: string
+  hostKey?: { key: string; fingerprint: string; changed: boolean }
+}
 
 /** 目录浏览结果：只含目录。出错时 error 非空；路径不存在时 notFound=true */
 export interface DirListing {
@@ -30,6 +38,10 @@ export interface Repo {
   createdAt: string
   /** 仓库全局保留策略不是永久保留（如 kopia CLI 创建的仓库） */
   retentionWarning: boolean
+  /** 最近一次完整性校验；从未校验过为 null */
+  lastVerify?: { at: string; ok: boolean; message: string } | null
+  /** 正在维护或校验 */
+  busy?: boolean
 }
 export interface RepoInput {
   name: string
@@ -48,6 +60,7 @@ export interface Schedule {
 }
 export interface Retention {
   keepLatest: number
+  keepHourly: number
   keepDaily: number
   keepWeekly: number
   keepMonthly: number
@@ -68,6 +81,8 @@ export interface Task {
   /** 空 = 本机源 */
   sourceEndpointId: string
   sourcePath: string
+  /** 非空 = 多来源任务（本机目录或文件），此时 sourcePath 为空 */
+  sourcePaths?: string[]
   targetRepoIds: string[]
   mirrorTargets: MirrorTarget[]
   mirror: MirrorOptions
@@ -227,9 +242,9 @@ export const api = {
   updateEndpoint: (id: string, e: EndpointInput) => request<Endpoint>('PUT', `/api/endpoints/${id}`, e),
   deleteEndpoint: (id: string) => request<void>('DELETE', `/api/endpoints/${id}`),
   probeEndpoint: (id: string) =>
-    request<{ ok: boolean; error: string; note?: string }>('POST', `/api/endpoints/${id}/probe`),
+    request<ProbeResult>('POST', `/api/endpoints/${id}/probe`),
   testEndpoint: (d: EndpointDraft) =>
-    request<{ ok: boolean; error: string; note?: string }>('POST', '/api/endpoints/test', d),
+    request<ProbeResult>('POST', '/api/endpoints/test', d),
   browseEndpoint: (b: { endpoint?: EndpointDraft; endpointId?: string; path: string }) =>
     request<DirListing>('POST', '/api/endpoints/browse', b),
   browseLocal: (path: string) => request<DirListing>('GET', `/api/fs/local?path=${encodeURIComponent(path)}`),
@@ -242,6 +257,7 @@ export const api = {
       `/api/repos/locate?endpointId=${encodeURIComponent(endpointId)}&subPath=${encodeURIComponent(subPath)}`,
     ),
   deleteRepo: (id: string) => request<void>('DELETE', `/api/repos/${id}`),
+  verifyRepo: (id: string) => request<{ ok: boolean }>('POST', `/api/repos/${id}/verify`),
   repoRecovery: (id: string) => request<string>('GET', `/api/repos/${id}/recovery`, undefined, { text: true }),
 
   listTasks: () => request<Task[]>('GET', '/api/tasks'),

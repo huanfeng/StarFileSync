@@ -1,11 +1,9 @@
 import { useState } from 'react'
+import { Button, Dialog, Label, Switch } from '@star/ui'
 import { api } from '../../api'
 import { formatBytes } from '../../components/format'
+import { useDiscardGuard } from '../../lib/dialogForm'
 import { PathField } from '../../components/PathField'
-import { Button } from '../../components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
-import { Label } from '../../components/ui/label'
-import { Switch } from '../../components/ui/switch'
 import { ErrorBar } from './ErrorBar'
 
 export function RestoreDialog({
@@ -25,6 +23,10 @@ export function RestoreDialog({
   const [err, setErr] = useState<string | null>(null)
   const [result, setResult] = useState<{ files: number; dirs: number; bytes: number } | null>(null)
 
+  // 恢复完成后没有需要保留的内容，可直接关闭
+  const dirty = result === null && (destDir !== '' || overwrite)
+  const { cancel, confirmNode } = useDiscardGuard(dirty, onClose)
+
   async function submit() {
     setErr(null)
     setResult(null)
@@ -39,15 +41,26 @@ export function RestoreDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>恢复到…</DialogTitle>
-          <DialogDescription className="break-all">源路径：/{path}</DialogDescription>
-        </DialogHeader>
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="恢复到…"
+      description={<span className="break-all">源路径：/{path}</span>}
+      className="max-w-md"
+      dirty={dirty}
+      footer={
+        <>
+          <Button onClick={() => void cancel()}>关闭</Button>
+          <Button variant="primary" loading={busy} disabled={destDir.trim() === ''} onClick={submit}>
+            开始恢复
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
         <ErrorBar message={err} />
         {result && (
-          <div role="status" className="rounded-sm bg-success-soft px-3 py-2 text-sm text-success">
+          <div role="status" className="rounded-xl bg-success-soft px-3 py-2 text-sm text-success">
             恢复完成：{result.files} 个文件，{result.dirs} 个目录，{formatBytes(result.bytes)}
           </div>
         )}
@@ -63,13 +76,8 @@ export function RestoreDialog({
           <Switch id="restore-overwrite" checked={overwrite} onCheckedChange={setOverwrite} />
           <Label htmlFor="restore-overwrite">覆盖已存在的文件</Label>
         </div>
-        <DialogFooter>
-          <Button onClick={onClose}>关闭</Button>
-          <Button variant="primary" disabled={busy || destDir.trim() === ''} onClick={submit}>
-            开始恢复
-          </Button>
-        </DialogFooter>
-      </DialogContent>
+        {confirmNode}
+      </div>
     </Dialog>
   )
 }

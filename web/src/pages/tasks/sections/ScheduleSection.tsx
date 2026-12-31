@@ -1,9 +1,7 @@
 import { useId } from 'react'
+import { Input, Label, Switch } from '@star/ui'
 import type { Schedule } from '../../../api'
-import { Input } from '../../../components/ui/input'
-import { Label } from '../../../components/ui/label'
-import { Switch } from '../../../components/ui/switch'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../components/ui/select'
+import { SelectField } from '../../../components/SelectField'
 
 const kinds: { kind: Schedule['kind']; label: string }[] = [
   { kind: 'manual', label: '手动' },
@@ -32,31 +30,23 @@ function defaults(kind: Schedule['kind']): Schedule {
 export function ScheduleEditor({ value, onChange }: { value: Schedule; onChange(s: Schedule): void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Select value={value.kind} onValueChange={(k) => onChange(defaults(k as Schedule['kind']))}>
-        <SelectTrigger aria-label="调度方式" className="w-32">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {kinds.map((k) => (
-            <SelectItem key={k.kind} value={k.kind}>
-              {k.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <SelectField
+        label="调度方式"
+        hideLabel
+        className="w-36"
+        value={value.kind}
+        onValueChange={(k) => onChange(defaults(k as Schedule['kind']))}
+        options={kinds.map((k) => ({ value: k.kind, label: k.label }))}
+      />
       {value.kind === 'weekly' && (
-        <Select value={String(value.weekday ?? 0)} onValueChange={(w) => onChange({ ...value, weekday: Number(w) })}>
-          <SelectTrigger aria-label="星期" className="w-24">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {weekdays.map((w, i) => (
-              <SelectItem key={i} value={String(i)}>
-                {w}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <SelectField
+          label="星期"
+          hideLabel
+          className="w-24"
+          value={String(value.weekday ?? 0)}
+          onValueChange={(w) => onChange({ ...value, weekday: Number(w) })}
+          options={weekdays.map((w, i) => ({ value: String(i), label: w }))}
+        />
       )}
       {(value.kind === 'daily' || value.kind === 'weekly') && (
         <Input
@@ -100,16 +90,18 @@ export interface ScheduleSectionProps {
   onWatchChange(w: boolean): void
   /** 本机源才支持监听文件变化 */
   localSource: boolean
+  /** 多个来源也不支持监听 */
+  multiSource?: boolean
 }
 
 /** 第 4 步：运行计划 */
-export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChange, localSource }: ScheduleSectionProps) {
+export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChange, localSource, multiSource = false }: ScheduleSectionProps) {
   const watchId = useId()
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <ScheduleEditor value={schedule} onChange={onScheduleChange} />
-      {localSource ? (
-        <div className="flex items-start gap-2">
+      {localSource && !multiSource ? (
+        <div className="flex items-start gap-3">
           <Switch id={watchId} checked={watch} onCheckedChange={onWatchChange} className="mt-0.5" />
           <div>
             <Label htmlFor={watchId}>文件变化时自动运行</Label>
@@ -117,7 +109,7 @@ export function ScheduleSection({ schedule, onScheduleChange, watch, onWatchChan
           </div>
         </div>
       ) : (
-        <p className="text-xs text-muted">源在存储位置上，不支持「文件变化时自动运行」。</p>
+        <p className="text-xs text-muted">{multiSource ? '多个来源' : '源在存储位置上，'}不支持「文件变化时自动运行」。</p>
       )}
     </div>
   )

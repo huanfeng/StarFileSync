@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type Endpoint } from '../api'
 import { EndpointDialog } from './EndpointDialog'
@@ -10,7 +11,7 @@ const smb: Endpoint = {
   id: 'e1',
   name: 'nas',
   kind: 'smb',
-  path: 'Public/wfs',
+  path: 'Public/starfilesync',
   params: { host: 'nas.lan', user: 'bob' },
   secrets: { pass: '******' },
 }
@@ -123,14 +124,117 @@ describe('EndpointDialog', () => {
   })
 
   it('路径浏览用当前未保存的配置（含 id）', async () => {
-    const browse = vi.spyOn(api, 'browseEndpoint').mockResolvedValue({ path: 'Public/wfs', entries: [] })
+    const browse = vi.spyOn(api, 'browseEndpoint').mockResolvedValue({ path: 'Public/starfilesync', entries: [] })
     renderDialog(smb)
     await userEvent.click(screen.getByRole('button', { name: '浏览…' }))
     await waitFor(() =>
       expect(browse).toHaveBeenCalledWith({
         endpoint: expect.objectContaining({ id: 'e1', kind: 'smb', params: { host: 'nas.lan', user: 'bob' } }),
-        path: 'Public/wfs',
+        path: 'Public/starfilesync',
       }),
     )
+  })
+
+  describe('未保存的修改', () => {
+    function Host() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>重新打开</button>
+          <EndpointDialog open={open} onOpenChange={setOpen} onSaved={() => {}} />
+        </>
+      )
+    }
+    const closed = () => waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    it('没有修改时按 Esc 直接关闭', async () => {
+      render(<Host />)
+      await userEvent.keyboard('{Escape}')
+      await closed()
+    })
+
+    it('有修改时 Esc 不关闭；点「取消」先确认，继续编辑保留内容，放弃后重新打开是空表单', async () => {
+      render(<Host />)
+      await userEvent.type(screen.getByLabelText('名称'), 'nas')
+      await userEvent.keyboard('{Escape}')
+      expect(screen.getByLabelText('名称')).toHaveValue('nas')
+
+      await userEvent.click(screen.getByRole('button', { name: '取消' }))
+      await userEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument())
+      expect(screen.getByLabelText('名称')).toHaveValue('nas')
+
+      await userEvent.click(screen.getByRole('button', { name: '取消' }))
+      await userEvent.click(await screen.findByRole('button', { name: '放弃修改' }))
+      await closed()
+      await userEvent.click(screen.getByRole('button', { name: '重新打开' }))
+      expect(await screen.findByLabelText('名称')).toHaveValue('')
+    })
+
+    it('表单里的辅助按钮不会触发保存', async () => {
+      const create = vi.spyOn(api, 'createEndpoint')
+      vi.spyOn(api, 'testEndpoint').mockResolvedValue({ ok: true, error: '' })
+      vi.spyOn(api, 'browseLocal').mockResolvedValue({ path: '/', entries: [] })
+      render(<Host />)
+      await userEvent.type(screen.getByLabelText('名称'), 'nas')
+      await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+      await userEvent.click(screen.getByRole('button', { name: '浏览…' }))
+      await userEvent.click(await screen.findByRole('button', { name: '选择当前目录' }))
+      expect(create).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('EndpointDialog SFTP 指纹确认', () => {
+  async function fillSftp() {
+    await userEvent.click(screen.getByRole('radio', { name: 'SFTP' }))
+    await userEvent.type(screen.getByLabelText('主机'), 'nas.lan')
+    await userEvent.type(screen.getByLabelText('用户名'), 'bob')
+    await userEvent.type(screen.getByLabelText('私钥文件'), '/keys/id')
+  }
+  const hostKey = { key: 'ssh-ed25519 AAAA', fingerprint: 'SHA256:abc', changed: false }
+
+  it('首次连接显示指纹；信任后带上密钥重新测试，并随保存提交', async () => {
+    const test = vi
+      .spyOn(api, 'testEndpoint')
+      .mockResolvedValueOnce({ ok: false, error: '未确认', hostKey })
+      .mockResolvedValueOnce({ ok: true, error: '' })
+    const create = vi.spyOn(api, 'createEndpoint').mockResolvedValue({ ...smb, id: 'new' })
+    renderDialog()
+    await userEvent.type(screen.getByLabelText('名称'), 'nas')
+    await fillSftp()
+    expect(screen.getByRole('button', { name: '浏览…' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    expect(await screen.findByText('SHA256:abc')).toBeInTheDocument()
+    expect(test.mock.calls[0][0].params).not.toHaveProperty('host_keys')
+    await userEvent.click(screen.getByRole('button', { name: '指纹一致，信任并连接' }))
+    expect(await screen.findByText('连接成功')).toBeInTheDocument()
+    expect(test.mock.calls[1][0].params.host_keys).toBe('ssh-ed25519 AAAA')
+    expect(screen.getByRole('button', { name: '浏览…' })).toBeEnabled()
+    await userEvent.type(screen.getByLabelText('服务器上的目录（绝对路径）'), 'share/b')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create.mock.calls[0][0]).toMatchObject({
+      kind: 'sftp',
+      path: '/share/b',
+      params: { host: 'nas.lan', user: 'bob', key_file: '/keys/id', host_keys: 'ssh-ed25519 AAAA' },
+    })
+  })
+
+  it('密钥变化时给出警告；改主机后清除已确认的密钥', async () => {
+    const test = vi
+      .spyOn(api, 'testEndpoint')
+      .mockResolvedValue({ ok: false, error: '不符', hostKey: { ...hostKey, changed: true } })
+    renderDialog({
+      id: 'e3', name: 'sftp', kind: 'sftp', path: '/b', secrets: {},
+      params: { host: 'nas.lan', user: 'bob', key_file: '/k', host_keys: 'old' },
+    })
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    expect(await screen.findByText(/与之前确认的不一致/)).toBeInTheDocument()
+    expect(test.mock.calls[0][0].params.host_keys).toBe('old')
+    await userEvent.type(screen.getByLabelText('主机'), '2')
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    await waitFor(() => expect(test).toHaveBeenCalledTimes(2))
+    expect(test.mock.calls[1][0].params).not.toHaveProperty('host_keys')
   })
 })

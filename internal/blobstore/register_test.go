@@ -11,7 +11,7 @@ import (
 	"github.com/kopia/kopia/repo/blob"
 	"golang.org/x/net/webdav"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 func TestNew_FailsWithoutRegister(t *testing.T) {
@@ -79,7 +79,7 @@ func TestConnectionInfo_OnlyEndpointIDAndSubPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
-			want := `{"type":"wfs-rclone","config":{"endpointID":"` + e.ID + `","subPath":"sub"}}`
+			want := `{"type":"starfilesync-rclone","config":{"endpointID":"` + e.ID + `","subPath":"sub"}}`
 			if string(b) != want {
 				t.Fatalf("ConnectionInfo JSON = %s, want %s", b, want)
 			}

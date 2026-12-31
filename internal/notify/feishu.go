@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // feishuSign 计算飞书自定义机器人签名：key = timestamp+"\n"+secret，消息体为空。

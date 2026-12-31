@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,8 +16,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type repoDTO struct {
@@ -26,13 +28,16 @@ type repoDTO struct {
 	SubPath    string    `json:"subPath"`
 	Maintainer bool      `json:"maintainer"`
 	CreatedAt  time.Time `json:"createdAt"`
-	// RetentionWarning 为 true 表示仓库全局保留策略不是永久保留（wfs 任务仍按任务设置保留）。
+	// RetentionWarning 为 true 表示仓库全局保留策略不是永久保留（starfilesync 任务仍按任务设置保留）。
 	RetentionWarning bool `json:"retentionWarning"`
+	// LastVerify 是最近一次完整性校验的结果，从未校验过为 null；Busy 表示正在维护或校验。
+	LastVerify *runner.VerifyRecord `json:"lastVerify"`
+	Busy       bool                 `json:"busy"`
 }
 
 func (s *Server) toRepoDTO(ctx context.Context, r store.Repo) repoDTO {
 	return repoDTO{ID: r.ID, Name: r.Name, EndpointID: r.EndpointID, SubPath: r.SubPath, Maintainer: r.Maintainer, CreatedAt: r.CreatedAt,
-		RetentionWarning: s.retentionWarning(ctx, r.ID)}
+		RetentionWarning: s.retentionWarning(ctx, r.ID), LastVerify: s.d.Runner.LastVerify(ctx, r.ID), Busy: s.d.Runner.Verifying(r.ID)}
 }
 
 const (
@@ -63,7 +68,7 @@ func (s *Server) clearRetentionFailures() {
 // retentionWarning 报告仓库全局保留策略是否不是永久保留。结果按仓库缓存（进程内），
 // 避免每次列出仓库都打开所有仓库。远端不可达时每次检查最多等 3 秒，
 // 失败按「不告警」缓存 5 分钟；同一仓库同时只有一个检查在途，其余请求按不告警返回。
-// 用 kopia CLI 改了全局策略后，重启 wfs 或重新连接仓库即可刷新。
+// 用 kopia CLI 改了全局策略后，重启 starfilesync 或重新连接仓库即可刷新。
 func (s *Server) retentionWarning(ctx context.Context, repoID string) bool {
 	checking := retentionEntry{checking: true}
 	v, loaded := s.globalForever.LoadOrStore(repoID, checking)
@@ -222,6 +227,22 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// verifyRepo 立即在后台校验仓库，结果见仓库列表的 lastVerify；已在维护或校验时返回 409。
+func (s *Server) verifyRepo(w http.ResponseWriter, r *http.Request) {
+	rp, ok := s.repo(w, r)
+	if !ok {
+		return
+	}
+	if err := s.d.Runner.VerifyRepo(rp.ID); errors.Is(err, runner.ErrVerifyRunning) {
+		writeErr(w, &conflict{"该备份库正在维护或校验"})
+		return
+	} else if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
 // repo 取路径中的仓库，不存在时写 404。
 func (s *Server) repo(w http.ResponseWriter, r *http.Request) (store.Repo, bool) {
 	rp, err := s.d.Store.GetRepo(r.Context(), r.PathValue("id"))
@@ -312,10 +333,21 @@ func recoveryText(rp store.Repo, e endpoint.Endpoint) (string, error) {
 	case endpoint.KindSMB:
 		share, dir, _ := strings.Cut(strings.Trim(e.Path, "/"), "/")
 		fmt.Fprintf(&b, "此仓库位于 SMB 共享 //%s/%s（用户 %s）。先把它挂载到本机，例如:\n", e.Params["host"], share, e.Params["user"])
-		b.WriteString("  mount -t cifs //" + e.Params["host"] + "/" + share + " /mnt/wfs -o username=" + e.Params["user"] + "\n")
+		b.WriteString("  mount -t cifs //" + e.Params["host"] + "/" + share + " /mnt/starfilesync -o username=" + e.Params["user"] + "\n")
 		b.WriteString("然后对挂载后的路径执行:\n\n")
 		fmt.Fprintf(&b, "kopia repo connect filesystem --path %s --password <PASSWORD>\n",
-			path.Join("/mnt/wfs", dir, rp.SubPath))
+			path.Join("/mnt/starfilesync", dir, rp.SubPath))
+	case endpoint.KindSFTP:
+		port := e.Params["port"]
+		if port == "" {
+			port = "22"
+		}
+		auth := "--sftp-password <SFTP_PASSWORD>"
+		if kf := e.Params["key_file"]; kf != "" {
+			auth = "--keyfile " + kf
+		}
+		fmt.Fprintf(&b, "kopia repo connect sftp --host %s --port %s --username %s --path %s %s --known-hosts <KNOWN_HOSTS 文件> --password <PASSWORD>\n",
+			e.Params["host"], port, e.Params["user"], path.Join("/", e.Path, rp.SubPath), auth)
 	default:
 		return "", fmt.Errorf("unsupported endpoint kind %q", e.Kind)
 	}

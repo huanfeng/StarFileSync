@@ -19,7 +19,7 @@ pub struct PanelView {
 impl PanelView {
     pub fn new() -> Self {
         Self {
-            header: signal("wind-filesync：正在连接引擎…".to_string()),
+            header: signal("StarFileSync：正在连接引擎…".to_string()),
             rows: signal(Vec::new()),
         }
     }
@@ -27,7 +27,7 @@ impl PanelView {
 
 /// 面板窗口请求（单例：已开着就激活它）。
 pub fn window(view: PanelView, url: String) -> WindowRequest {
-    Window::new("wind-filesync", 420, 360)
+    Window::new("StarFileSync", 420, 360)
         .single(KEY)
         .centered(true)
         .min_size(320, 240)

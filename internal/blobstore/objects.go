@@ -25,7 +25,7 @@ func (b *base) ConnectionInfo() blob.ConnectionInfo {
 }
 
 func (b *base) DisplayName() string {
-	return fmt.Sprintf("wfs-rclone: endpoint %s (%s)", b.opts.EndpointID, b.f.String())
+	return fmt.Sprintf("starfilesync-rclone: endpoint %s (%s)", b.opts.EndpointID, b.f.String())
 }
 
 func (b *base) GetCapacity(context.Context) (blob.Capacity, error) {

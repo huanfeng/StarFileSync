@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // NotifyChannel 是通知渠道。Kind: "feishu" | "webhook"；Mode: "every" | "throttle" | "digest"。

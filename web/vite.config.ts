@@ -7,7 +7,8 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    proxy: { '/api': 'http://127.0.0.1:8730' },
+    // 后端不在默认端口时用 VITE_API_TARGET 指定
+    proxy: { '/api': process.env.VITE_API_TARGET || 'http://127.0.0.1:8730' },
   },
   test: {
     environment: 'jsdom',

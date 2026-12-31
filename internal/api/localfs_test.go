@@ -148,3 +148,12 @@ func TestAPI_RepoCreateSameLocation409(t *testing.T) {
 		}
 	}
 }
+
+func TestDrivesFromMask(t *testing.T) {
+	if got := strings.Join(drivesFromMask(1<<2|1<<3|1<<25), ","); got != "C:,D:,Z:" {
+		t.Fatalf("drivesFromMask = %s", got)
+	}
+	if got := drivesFromMask(0); got == nil || len(got) != 0 {
+		t.Fatalf("空位图应得到空列表，得到 %v", got)
+	}
+}

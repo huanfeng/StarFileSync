@@ -1,0 +1,159 @@
+name: Release
+
+# 推送 v* 标签时构建并发布：
+#   - GitHub Release：Windows zip（引擎 + 托盘）、Linux amd64/arm64 tar.gz、SHA256SUMS
+#   - ghcr.io/huanfeng/starfilesync 的 amd64 + arm64 镜像
+# scoop 清单由 scoop-bucket 的定时任务按 autoupdate 自动跟进，这里不需要通知它。
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: 标签须与 VERSION 一致
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION ($v) 须为 x.y.z"; exit 1; }
+          [ "$TAG" = "v$v" ] || { echo "::error::标签 $TAG 与 VERSION ($v) 不一致：先更新 VERSION 再打标签"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  engine:
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: 测试并构建前端
+        run: |
+          (cd web && pnpm install --frozen-lockfile && pnpm test && pnpm build)
+          cp -r web/dist/. internal/webui/dist/
+      - run: go test ./...
+      - name: 构建引擎
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          mkdir -p dist win
+          for arch in amd64 arm64; do
+            name=starfilesync-$VERSION-linux-$arch
+            mkdir -p "pkg/$name"
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "pkg/$name/starfilesync" ./cmd/starfilesync
+            cp packaging/systemd/starfilesync.service README.md LICENSE "pkg/$name/"
+            tar -C pkg -czf "dist/$name.tar.gz" "$name"
+          done
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o win/starfilesync.exe ./cmd/starfilesync
+          cp packaging/windows/README.txt LICENSE win/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-engine
+          path: win/
+
+  tray:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tray
+      - name: 构建托盘
+        working-directory: tray
+        env:
+          # 静态链接运行库：用户无需安装 VC++ 运行库
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo test --release
+          cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-tray
+          path: tray/target/release/starfilesync-tray.exe
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/huanfeng/starfilesync
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ needs.check.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: [check, engine, tray, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: win-*
+          path: win
+          merge-multiple: true
+      - name: 打包并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          # zip 内不带顶层目录：scoop 直接解压到应用目录
+          (cd win && zip -q "../dist/starfilesync-$VERSION-windows-x86_64.zip" starfilesync.exe starfilesync-tray.exe README.txt LICENSE)
+          cd dist
+          sha256sum -- *.zip *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag ./*

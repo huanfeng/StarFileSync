@@ -5,9 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 const (
@@ -115,7 +116,15 @@ func (s *Server) testEndpoint(w http.ResponseWriter, r *http.Request) {
 func writeProbe(w http.ResponseWriter, ctx context.Context, e endpoint.Endpoint) {
 	note, err := endpoint.Probe(ctx, e)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		resp := map[string]any{"ok": false, "error": err.Error()}
+		// SFTP 尚未确认主机密钥，或服务器的密钥与已确认的不符：带上当前密钥与指纹，由用户核对后确认。
+		if e.Kind == endpoint.KindSFTP {
+			if hk, kerr := endpoint.FetchHostKey(ctx, e); kerr == nil && !hk.MatchedBy(e.Params["host_keys"]) {
+				resp["hostKey"] = map[string]any{"key": hk.Key, "fingerprint": hk.Fingerprint,
+					"changed": strings.TrimSpace(e.Params["host_keys"]) != ""}
+			}
+		}
+		writeJSON(w, 200, resp)
 		return
 	}
 	resp := map[string]any{"ok": true, "error": ""}

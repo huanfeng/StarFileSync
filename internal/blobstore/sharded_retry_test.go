@@ -9,7 +9,7 @@ import (
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/rclone/rclone/fs"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // flakyFs 让前 failPuts 次 Put 返回瞬时错误，模拟 SMB/WebDAV 偶发失败。

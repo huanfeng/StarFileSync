@@ -26,7 +26,7 @@ import (
 	"github.com/kopia/kopia/snapshot/restore"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
 )
 
 // MaxLimit 是 ListDir 单页条数上限。

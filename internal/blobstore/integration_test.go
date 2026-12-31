@@ -15,25 +15,25 @@ import (
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fs/walk"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // TestIntegration_S3Contract 在真实 S3（如 scripts/it-env.sh 起的 minio）上经 New 跑合约。
 func TestIntegration_S3Contract(t *testing.T) {
-	ep := os.Getenv("WFS_IT_S3_ENDPOINT")
+	ep := os.Getenv("STARFILESYNC_IT_S3_ENDPOINT")
 	if ep == "" {
-		t.Skip("WFS_IT_S3_* not set")
+		t.Skip("STARFILESYNC_IT_S3_* not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	e := endpoint.Endpoint{
 		ID: "it-s3", Name: "it-s3", Kind: endpoint.KindS3,
-		Path:   os.Getenv("WFS_IT_S3_BUCKET") + "/wfs-it-blobstore",
+		Path:   os.Getenv("STARFILESYNC_IT_S3_BUCKET") + "/starfilesync-it-blobstore",
 		Params: map[string]string{"provider": "Minio", "endpoint": ep, "env_auth": "false", "region": "us-east-1"},
 		Secrets: map[string]string{
-			"access_key_id":     os.Getenv("WFS_IT_S3_ACCESS_KEY"),
-			"secret_access_key": os.Getenv("WFS_IT_S3_SECRET_KEY"),
+			"access_key_id":     os.Getenv("STARFILESYNC_IT_S3_ACCESS_KEY"),
+			"secret_access_key": os.Getenv("STARFILESYNC_IT_S3_SECRET_KEY"),
 		},
 	}
 	// kopia s3 后端不建 bucket；借 rclone 建好（已存在时无操作）。
@@ -78,22 +78,22 @@ func TestIntegration_S3Contract(t *testing.T) {
 	}
 }
 
-// smbITEndpoint 从 WFS_IT_SMB_* 构造端点；未设置时跳过。
+// smbITEndpoint 从 STARFILESYNC_IT_SMB_* 构造端点；未设置时跳过。
 func smbITEndpoint(t *testing.T) endpoint.Endpoint {
 	t.Helper()
-	h := os.Getenv("WFS_IT_SMB_HOST")
+	h := os.Getenv("STARFILESYNC_IT_SMB_HOST")
 	if h == "" {
-		t.Skip("WFS_IT_SMB_* not set")
+		t.Skip("STARFILESYNC_IT_SMB_* not set")
 	}
-	params := map[string]string{"host": h, "user": os.Getenv("WFS_IT_SMB_USER")}
-	if p := os.Getenv("WFS_IT_SMB_PORT"); p != "" {
+	params := map[string]string{"host": h, "user": os.Getenv("STARFILESYNC_IT_SMB_USER")}
+	if p := os.Getenv("STARFILESYNC_IT_SMB_PORT"); p != "" {
 		params["port"] = p
 	}
 	return endpoint.Endpoint{
 		ID: "it-smb", Name: "it-smb", Kind: endpoint.KindSMB,
-		Path:    os.Getenv("WFS_IT_SMB_SHARE") + "/wfs-it-blobstore",
+		Path:    os.Getenv("STARFILESYNC_IT_SMB_SHARE") + "/starfilesync-it-blobstore",
 		Params:  params,
-		Secrets: map[string]string{"pass": os.Getenv("WFS_IT_SMB_PASS")},
+		Secrets: map[string]string{"pass": os.Getenv("STARFILESYNC_IT_SMB_PASS")},
 	}
 }
 
@@ -116,7 +116,7 @@ func TestIntegration_SMBContract(t *testing.T) {
 	t.Cleanup(func() { _ = operations.Purge(context.Background(), f, sub) })
 
 	// sharded 存储外面套了 retrying 包装，不能再断言具体类型，改看 DisplayName。
-	if _, native := st.(*nativeStorage); native || !strings.HasPrefix(st.DisplayName(), "wfs-rclone:") {
+	if _, native := st.(*nativeStorage); native || !strings.HasPrefix(st.DisplayName(), "starfilesync-rclone:") {
 		t.Fatalf("smb endpoint storage = %T (%s), want retrying-wrapped sharded storage", st, st.DisplayName())
 	}
 	runContract(t, st, true)

@@ -22,12 +22,12 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/browse"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/browse"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // curStore 是当前测试使用的 store；blobstore 只能注册一次 resolver，经它间接取端点。
@@ -54,7 +54,7 @@ func newManager(t *testing.T) *repomgr.Manager {
 	t.Helper()
 	ctx := context.Background()
 	cfg := config.Config{DataDir: t.TempDir(), NodeName: testNode}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "wfs.db"))
+	st, err := store.Open(filepath.Join(cfg.DataDir, "starfilesync.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -144,7 +144,7 @@ func snapshotFiles(t *testing.T, rep repo.Repository, man *snapshot.Manifest) ma
 
 func TestSourceInfo(t *testing.T) {
 	si := SourceInfo("n1", "/data/src")
-	if si.Host != "n1" || si.UserName != "wfs" || si.Path != "/data/src" {
+	if si.Host != "n1" || si.UserName != "starfilesync" || si.Path != "/data/src" {
 		t.Errorf("SourceInfo = %+v", si)
 	}
 }

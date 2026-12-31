@@ -3,14 +3,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Archive, FolderSearch, Pause, Play, PlayCircle, Plus, RefreshCw, Square, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
+import { Badge, Button, Card, TopBar, TruncateText, useConfirm } from '@star/ui'
 import { api, type Task, type TaskStatus } from '../api'
 import { formatBytes, formatTime } from '../components/format'
 import { StatusBadge } from '../components/StatusBadge'
-import { Badge } from '../components/ui/badge'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { useConfirm } from '../components/ui/confirm'
 import { qk, usePause, useStatus, useTasks } from '../lib/queries'
+import { sourcesText } from './tasks/wizardModel'
 
 function NewTaskButton() {
   return (
@@ -25,7 +23,7 @@ function NewTaskButton() {
 
 export function Overview() {
   const qc = useQueryClient()
-  const confirm = useConfirm()
+  const { confirm: ask, confirmNode } = useConfirm()
   const tasks = useTasks()
   const status = useStatus()
   const pause = usePause()
@@ -90,13 +88,13 @@ export function Overview() {
   }
 
   async function stop(t: Task) {
-    const ok = await confirm({
+    const ok = await ask({
       title: `确定停止「${t.name}」的本次运行？`,
-      description:
+      body:
         t.mode === 'mirror'
           ? '已复制到目标的文件会保留，下次运行会继续。'
           : '已传输的内容会保留，下次运行会继续。',
-      confirmText: '停止',
+      confirmLabel: '停止',
       danger: true,
     })
     if (!ok) return
@@ -114,10 +112,10 @@ export function Overview() {
   }
 
   async function confirmRun(t: Task, message: string) {
-    const ok = await confirm({
+    const ok = await ask({
       title: `确认执行一次「${t.name}」？`,
-      description: `将跳过一次防护直接执行：${message}`,
-      confirmText: '确认执行',
+      body: `将跳过一次防护直接执行：${message}`,
+      confirmLabel: '确认执行',
       danger: true,
     })
     if (!ok) return
@@ -136,10 +134,12 @@ export function Overview() {
 
   return (
     <div className="flex flex-col gap-4">
+      <TopBar title="概览" />
+      {confirmNode}
       {paused && (
         <div
           role="status"
-          className="flex items-center justify-between gap-3 rounded-sm bg-warning-soft px-3 py-2 text-sm text-warning"
+          className="flex items-center justify-between gap-3 rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning"
         >
           <span>所有任务已暂停（定时与文件监听不会触发）</span>
           <Button size="sm" disabled={busy} onClick={() => togglePause(false)}>
@@ -148,7 +148,7 @@ export function Overview() {
         </div>
       )}
       {list.length > 0 && (
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button disabled={busy} onClick={runAll}>
             <PlayCircle className="size-4" />
             全部运行
@@ -163,7 +163,7 @@ export function Overview() {
         </div>
       )}
       {loadError && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <div role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           加载失败：{loadError.message}
         </div>
       )}
@@ -214,13 +214,17 @@ function TaskRow({
   const running = st?.running ?? false
   const ModeIcon = t.mode === 'mirror' ? RefreshCw : Archive
   return (
-    <Card className="flex flex-col gap-2 p-3">
-      <div className="flex items-center justify-between gap-3">
+    <Card className="flex flex-col gap-3 p-4">
+      <div className="flex justify-between gap-3 max-sm:flex-col sm:items-center">
         <div className="flex min-w-0 items-center gap-2">
           <ModeIcon className="size-4 shrink-0 text-muted" aria-label={t.mode === 'mirror' ? '镜像' : '备份'} />
-          <span className="font-medium">{t.name}</span>
-          <span className="truncate font-mono text-xs text-muted">{t.sourcePath}</span>
-          {!t.enabled && <Badge>已停用</Badge>}
+          <TruncateText as="span" className="max-w-[60%] shrink-0 truncate font-medium">
+            {t.name}
+          </TruncateText>
+          <TruncateText as="span" className="truncate font-mono text-xs text-muted">
+            {t.sourcePaths?.length ? sourcesText(t.sourcePaths) : t.sourcePath}
+          </TruncateText>
+          {!t.enabled && <Badge className="shrink-0 whitespace-nowrap">已停用</Badge>}
         </div>
         <div className="flex shrink-0 gap-2">
           {t.mode === 'backup' && (
@@ -253,7 +257,7 @@ function TaskRow({
         <span>上次完成：{formatTime(st?.lastFinished)}</span>
       </div>
       {st?.blocked && !running && (
-        <div className="flex items-center justify-between gap-3 rounded-sm bg-warning-soft px-3 py-2 text-sm text-warning">
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">
           <span>{st.blockedMessage}</span>
           <Button size="sm" onClick={() => onConfirm(st.blockedMessage)}>
             确认执行一次
@@ -261,19 +265,19 @@ function TaskRow({
         </div>
       )}
       {st?.watchDegraded && (
-        <div className="flex items-center gap-2 rounded-sm bg-warning-soft px-3 py-1.5 text-xs text-warning">
+        <div className="flex items-center gap-2 rounded-xl bg-warning-soft px-3 py-1.5 text-xs text-warning">
           <TriangleAlert className="size-3.5" />
           文件监听已降级，改为每 10 分钟扫描一次
         </div>
       )}
       {running && st?.mirrorProgress && (
-        <div className="rounded-sm bg-accent-soft px-3 py-1.5 text-xs text-accent">
+        <div className="rounded-xl bg-accent-soft px-3 py-1.5 text-xs text-accent">
           已检查 {st.mirrorProgress.checkedFiles} 个文件，传输 {st.mirrorProgress.transferredFiles} 个（
           {formatBytes(st.mirrorProgress.transferredBytes)}），删除 {st.mirrorProgress.deletes} 个
         </div>
       )}
       {running && st?.progress && (
-        <div className="rounded-sm bg-accent-soft px-3 py-1.5 text-xs text-accent">
+        <div className="rounded-xl bg-accent-soft px-3 py-1.5 text-xs text-accent">
           <div>
             已处理 {st.progress.hashedFiles} 个文件，{formatBytes(st.progress.hashedBytes)}（已上传{' '}
             {formatBytes(st.progress.uploadedBytes)}）

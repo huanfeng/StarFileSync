@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // RunEndpoints 在目标子路径下镜像，并在未提供 NewDstFs 时自动在同一子路径下建回收站。
@@ -28,7 +28,7 @@ func TestRunEndpoints_SubPathAndTrash(t *testing.T) {
 	if _, ok := readFile(t, f.dstDir, "sub/gone.txt"); ok {
 		t.Error("sub/gone.txt still in dst")
 	}
-	if got, ok := readFile(t, f.dstDir, "sub/.wfs-trash/2026-12-08/gone.txt"); !ok || got != "bye" {
+	if got, ok := readFile(t, f.dstDir, "sub/.starfilesync-trash/2026-12-08/gone.txt"); !ok || got != "bye" {
 		t.Errorf("trash copy missing: ok=%v got=%q", ok, got)
 	}
 }

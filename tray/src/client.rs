@@ -18,7 +18,10 @@ pub fn read_token(path: &Path) -> Option<String> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            eprintln!("[wfs-tray] 读取令牌文件 {} 失败：{e}", path.display());
+            eprintln!(
+                "[starfilesync-tray] 读取令牌文件 {} 失败：{e}",
+                path.display()
+            );
             None
         }
     }
@@ -185,7 +188,10 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wfs-tray-tok-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "starfilesync-tray-tok-{}-{name}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -10,7 +10,7 @@ use crate::client::{ApiError, Client};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8730";
 
-/// `<配置目录>/wind-filesync/tray.toml` 的内容，缺省字段取默认值。
+/// `<配置目录>/starfilesync/tray.toml` 的内容，缺省字段取默认值。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayConfig {
     pub url: String,
@@ -37,19 +37,19 @@ impl TrayConfig {
     }
 }
 
-/// 配置文件路径：`WFS_TRAY_CONFIG` 环境变量优先，否则 `<配置目录>/wind-filesync/tray.toml`。
+/// 配置文件路径：`STARFILESYNC_TRAY_CONFIG` 环境变量优先，否则 `<配置目录>/starfilesync/tray.toml`。
 pub fn config_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("WFS_TRAY_CONFIG") {
+    if let Some(p) = std::env::var_os("STARFILESYNC_TRAY_CONFIG") {
         return Some(PathBuf::from(p));
     }
-    dirs::config_dir().map(|d| d.join("wind-filesync").join("tray.toml"))
+    dirs::config_dir().map(|d| d.join("starfilesync").join("tray.toml"))
 }
 
-/// 引擎的默认数据目录，与 `internal/config` 一致：`<用户配置目录>/wind-filesync`。
+/// 引擎的默认数据目录，与 `internal/config` 一致：`<用户配置目录>/starfilesync`。
 pub fn default_data_dir() -> PathBuf {
     dirs::config_dir()
-        .map(|d| d.join("wind-filesync"))
-        .unwrap_or_else(|| PathBuf::from("wind-filesync"))
+        .map(|d| d.join("starfilesync"))
+        .unwrap_or_else(|| PathBuf::from("starfilesync"))
 }
 
 /// 读配置。文件不存在 → 默认值；读不了或格式错 → `Err`（附说明）。
@@ -87,10 +87,14 @@ pub fn url_port(url: &str) -> Option<u16> {
     }
 }
 
-/// 托盘可执行文件旁边的引擎程序（`wfs` / `wfs.exe`）。
+/// 托盘可执行文件旁边的引擎程序（`starfilesync` / `starfilesync.exe`）。
 pub fn sibling_engine() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) { "wfs.exe" } else { "wfs" };
+    let name = if cfg!(windows) {
+        "starfilesync.exe"
+    } else {
+        "starfilesync"
+    };
     let p = exe.parent()?.join(name);
     p.is_file().then_some(p)
 }
@@ -143,6 +147,10 @@ impl EngineProcess {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
+            // 图形程序没有控制台，不重定向的话引擎日志会全部丢失。
+            if let Ok(log) = open_log(data_dir) {
+                cmd.stdout(log.try_clone()?).stderr(log);
+            }
         }
         let child = cmd.spawn()?;
         #[cfg(windows)]
@@ -150,7 +158,7 @@ impl EngineProcess {
             Ok(j) => Some(j),
             Err(e) => {
                 eprintln!(
-                    "[wfs-tray] 无法把引擎放进 Job Object（托盘异常退出时引擎可能残留）：{e}"
+                    "[starfilesync-tray] 无法把引擎放进 Job Object（托盘异常退出时引擎可能残留）：{e}"
                 );
                 None
             }
@@ -163,7 +171,7 @@ impl EngineProcess {
     }
 
     /// 子进程已退出时返回其退出状态。
-    fn exited(&mut self) -> Option<std::process::ExitStatus> {
+    pub fn exited(&mut self) -> Option<std::process::ExitStatus> {
         self.child.try_wait().ok().flatten()
     }
 
@@ -183,7 +191,7 @@ impl EngineProcess {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while Instant::now() < deadline {
                     if let Ok(Some(status)) = self.child.try_wait() {
-                        eprintln!("[wfs-tray] 引擎已退出（{status}）");
+                        eprintln!("[starfilesync-tray] 引擎已退出（{status}）");
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -191,12 +199,30 @@ impl EngineProcess {
             }
         }
         if let Err(e) = self.child.kill() {
-            eprintln!("[wfs-tray] 结束引擎子进程失败：{e}");
+            eprintln!("[starfilesync-tray] 结束引擎子进程失败：{e}");
         }
         if let Ok(status) = self.child.wait() {
-            eprintln!("[wfs-tray] 引擎已强制结束（{status}）");
+            eprintln!("[starfilesync-tray] 引擎已强制结束（{status}）");
         }
     }
+}
+
+/// 引擎日志超过这个大小时，下次拉起前改名为 `engine.old.log`（只留一份旧的）。
+#[cfg(any(windows, test))]
+const LOG_MAX: u64 = 10 << 20;
+
+/// 以追加方式打开 `<data_dir>/engine.log`。
+#[cfg(any(windows, test))]
+fn open_log(data_dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join("engine.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+        std::fs::rename(&path, data_dir.join("engine.old.log"))?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
 }
 
 /// 确保引擎可连：先探 `GET /api/info`；连不上且托盘旁边有引擎程序时拉起它，
@@ -208,7 +234,10 @@ pub fn ensure_running(client: &Client, cfg: &TrayConfig) -> Result<Option<Engine
         return Ok(None);
     }
     let Some(exe) = sibling_engine() else {
-        return Err(format!("连不上引擎 {}，且托盘旁边没有 wfs 可拉起", cfg.url));
+        return Err(format!(
+            "连不上引擎 {}，且托盘旁边没有 starfilesync 可拉起",
+            cfg.url
+        ));
     };
     let port = url_port(&cfg.url).ok_or_else(|| format!("无法从 {} 解析端口", cfg.url))?;
     let mut proc = EngineProcess::spawn(&exe, port, &cfg.data_dir)
@@ -227,7 +256,7 @@ pub fn ensure_running(client: &Client, cfg: &TrayConfig) -> Result<Option<Engine
     // 慢启动不算失败：子进程留着（退出时照样结束它），之后的轮询会继续连，
     // 遇到 401 也会重读令牌。
     eprintln!(
-        "[wfs-tray] 已启动 {}，10 秒内尚未连上，继续在后台重试",
+        "[starfilesync-tray] 已启动 {}，10 秒内尚未连上，继续在后台重试",
         exe.display()
     );
     Ok(Some(proc))
@@ -312,12 +341,12 @@ mod tests {
     #[test]
     fn config_overrides_url_and_data_dir() {
         let c = TrayConfig::parse(
-            "url = \"http://127.0.0.1:9000\"\ndata_dir = \"/srv/wfs\"\n",
+            "url = \"http://127.0.0.1:9000\"\ndata_dir = \"/srv/starfilesync\"\n",
             dd(),
         )
         .unwrap();
         assert_eq!(c.url, "http://127.0.0.1:9000");
-        assert_eq!(c.data_dir, PathBuf::from("/srv/wfs"));
+        assert_eq!(c.data_dir, PathBuf::from("/srv/starfilesync"));
     }
 
     #[test]
@@ -341,7 +370,8 @@ mod tests {
 
     #[test]
     fn config_file_is_read() {
-        let dir = std::env::temp_dir().join(format!("wfs-tray-cfg-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("starfilesync-tray-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("tray.toml");
         std::fs::write(&p, "data_dir = \"/x\"").unwrap();
@@ -360,5 +390,26 @@ mod tests {
         assert_eq!(url_port("https://example.com"), Some(443));
         assert_eq!(url_port("http://h:abc"), None);
         assert_eq!(url_port("ftp://h"), None);
+    }
+
+    #[test]
+    fn log_is_appended_and_rotated() {
+        use std::io::Write;
+        let dir =
+            std::env::temp_dir().join(format!("starfilesync-tray-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        open_log(&dir).unwrap().write_all(b"one\n").unwrap();
+        open_log(&dir).unwrap().write_all(b"two\n").unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("engine.log")).unwrap(),
+            b"one\ntwo\n"
+        );
+        let f = open_log(&dir).unwrap();
+        f.set_len(LOG_MAX + 1).unwrap();
+        drop(f);
+        open_log(&dir).unwrap().write_all(b"new\n").unwrap();
+        assert_eq!(std::fs::read(dir.join("engine.log")).unwrap(), b"new\n");
+        assert!(dir.join("engine.old.log").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

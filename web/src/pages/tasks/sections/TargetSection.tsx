@@ -1,8 +1,8 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { Button } from '@star/ui'
 import { api } from '../../../api'
 import { PathField } from '../../../components/PathField'
-import { Button } from '../../../components/ui/button'
 import type { WizardState } from '../wizardModel'
 import { EndpointSelect } from './controls'
 
@@ -47,7 +47,7 @@ function TargetFields({
 }) {
   const missing = useNotFound(checkMissing ? value.endpointId : '', value.subPath)
   return (
-    <div className="grid gap-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+    <div className="grid gap-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
       <EndpointSelect
         label={`${prefix}存储位置`}
         value={value.endpointId}
@@ -75,7 +75,7 @@ export function MirrorTargets({
 }) {
   const many = targets.length > 1
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       {targets.map((t, i) => (
         <div key={i} className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
@@ -119,7 +119,7 @@ export interface TargetSectionProps {
 export function TargetSection({ state, onChange, repo }: TargetSectionProps) {
   if (state.mode === 'mirror') {
     return (
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
         <p className="text-xs text-muted">目标目录将与源保持一致，目标中多余的文件会被删除。</p>
         <MirrorTargets targets={state.mirrorTargets} onChange={(mirrorTargets) => onChange({ mirrorTargets })} />
       </div>
@@ -132,7 +132,7 @@ export function TargetSection({ state, onChange, repo }: TargetSectionProps) {
         value={state.backupTarget}
         onChange={(backupTarget) => onChange({ backupTarget })}
         pathHint="备份库放在存储位置下的这个目录"
-        pathPlaceholder="wfs-backup"
+        pathPlaceholder="starfilesync-backup"
         checkMissing={false}
       />
       {repo}

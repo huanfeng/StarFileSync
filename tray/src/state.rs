@@ -100,12 +100,12 @@ pub fn icon_state(view: EngineView) -> IconState {
     }
 }
 
-/// 悬停提示：「wind-filesync：N 个任务，R 个运行中，F 个失败」，暂停时追加「（已暂停）」。
+/// 悬停提示：「StarFileSync：N 个任务，R 个运行中，F 个失败」，暂停时追加「（已暂停）」。
 pub fn tooltip(view: EngineView) -> String {
     let snap = match view {
         EngineView::Connected(s) => s,
-        EngineView::Disconnected => return "wind-filesync：引擎未连接".to_string(),
-        EngineView::Unauthorized => return "wind-filesync：认证失败（本机令牌）".to_string(),
+        EngineView::Disconnected => return "StarFileSync：引擎未连接".to_string(),
+        EngineView::Unauthorized => return "StarFileSync：认证失败（本机令牌）".to_string(),
     };
     let statuses: Vec<&Status> = snap
         .tasks
@@ -115,7 +115,7 @@ pub fn tooltip(view: EngineView) -> String {
     let running = statuses.iter().filter(|s| s.running).count();
     let failing = statuses.iter().filter(|s| is_failing(s)).count();
     let mut text = format!(
-        "wind-filesync：{} 个任务，{} 个运行中，{} 个失败",
+        "StarFileSync：{} 个任务，{} 个运行中，{} 个失败",
         snap.tasks.len(),
         running,
         failing
@@ -381,7 +381,7 @@ mod tests {
         let s = snap(vec![status("a", "failed"), r, status("c", "success")]);
         assert_eq!(
             tooltip(EngineView::Connected(&s)),
-            "wind-filesync：3 个任务，1 个运行中，1 个失败"
+            "StarFileSync：3 个任务，1 个运行中，1 个失败"
         );
     }
 
@@ -391,7 +391,7 @@ mod tests {
         s.paused = true;
         assert_eq!(
             tooltip(EngineView::Connected(&s)),
-            "wind-filesync：1 个任务，0 个运行中，0 个失败（已暂停）"
+            "StarFileSync：1 个任务，0 个运行中，0 个失败（已暂停）"
         );
     }
 
@@ -399,7 +399,7 @@ mod tests {
     fn tooltip_disconnected() {
         assert_eq!(
             tooltip(EngineView::Disconnected),
-            "wind-filesync：引擎未连接"
+            "StarFileSync：引擎未连接"
         );
     }
 
@@ -407,7 +407,7 @@ mod tests {
     fn unauthorized_shows_auth_failure_with_disconnected_icon() {
         assert_eq!(
             tooltip(EngineView::Unauthorized),
-            "wind-filesync：认证失败（本机令牌）"
+            "StarFileSync：认证失败（本机令牌）"
         );
         assert_eq!(
             icon_state(EngineView::Unauthorized),

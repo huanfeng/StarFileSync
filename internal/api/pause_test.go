@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/schedule"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/schedule"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type pauseResp struct {

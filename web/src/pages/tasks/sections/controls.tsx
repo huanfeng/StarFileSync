@@ -1,44 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
+import { Card } from '@star/ui'
 import type { Endpoint } from '../../../api'
 import { EndpointDialog } from '../../../components/EndpointDialog'
 import { SelectField } from '../../../components/SelectField'
-import { SelectItem } from '../../../components/ui/select'
-import { cn } from '../../../lib/cn'
 import { qk, useEndpoints } from '../../../lib/queries'
-
-/** 分段式单选（role=radio），与存储位置弹窗的类型选择一致 */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string
-  value: T | null
-  options: { value: T; label: string }[]
-  onChange(v: T): void
-}) {
-  return (
-    <div role="radiogroup" aria-label={label} className="inline-flex w-fit rounded-sm border border-border p-0.5">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="radio"
-          aria-checked={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            'rounded-sm px-3 py-1 text-sm transition-colors',
-            value === o.value ? 'bg-accent text-accent-fg' : 'text-muted hover:bg-surface-hover hover:text-text',
-          )}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  )
-}
 
 const NEW = '__new__'
 
@@ -71,21 +37,15 @@ export function EndpointSelect({
   }
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1.5">
       <SelectField
         label={label}
         hint={endpoints.error ? undefined : hint}
         placeholder={endpoints.isPending ? '加载中…' : '请选择存储位置'}
         value={value}
         onValueChange={(v) => (v === NEW ? setDialog(true) : onChange(v))}
-      >
-        {list.map((e) => (
-          <SelectItem key={e.id} value={e.id}>
-            {e.name}
-          </SelectItem>
-        ))}
-        <SelectItem value={NEW}>+ 新的存储位置…</SelectItem>
-      </SelectField>
+        options={[...list.map((e) => ({ value: e.id, label: e.name })), { value: NEW, label: '+ 新的存储位置…' }]}
+      />
       {endpoints.error && (
         <p role="alert" className="text-xs text-danger">
           加载存储位置失败：{endpoints.error.message}
@@ -99,12 +59,12 @@ export function EndpointSelect({
 /** 分组标题 + 内容；编辑页纵向排列这些分组 */
 export function SectionCard({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-3 rounded-md border border-border bg-surface p-4 shadow-sm">
+    <Card role="region" aria-label={title} className="flex flex-col gap-4 p-5">
       <div>
-        <h2 className="text-sm font-semibold">{title}</h2>
+        <h2 className="font-semibold">{title}</h2>
         {description && <p className="mt-0.5 text-xs text-muted">{description}</p>}
       </div>
       {children}
-    </section>
+    </Card>
   )
 }

@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { AppShell } from './components/shell/AppShell'
+import { AppShell } from './components/AppShell'
 import { Login, Setup } from './pages/Auth'
 import { Storage } from './pages/Storage'
 import { Notify } from './pages/Notify'

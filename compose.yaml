@@ -1,0 +1,43 @@
+# StarFileSync 的 Docker Compose 部署（Linux）。
+#   mkdir starfilesync && cd starfilesync
+#   curl -fsSLO https://raw.githubusercontent.com/huanfeng/StarFileSync/main/compose.yaml
+#   echo "STARFILESYNC_ADMIN_PASSWORD=<至少 8 位的初始密码>" > .env && chmod 600 .env
+#   docker compose up -d
+# 更新：docker compose pull && docker compose up -d
+#
+# .env 里可设置：
+#   STARFILESYNC_ADMIN_PASSWORD  管理员初始密码（必填，只在首次启动时使用，之后在界面里修改）
+#   STARFILESYNC_PORT            监听地址与端口，默认 8730；只允许本机访问写 127.0.0.1:8730
+#   STARFILESYNC_VERSION         镜像版本，如 0.1.0；默认 latest
+#   SOURCE_DIR                   要备份的目录，默认 /home；在界面里显示为 /source（只读）
+#   BACKUP_DIR                   存放备份的本机目录，默认 ./backup；在界面里显示为 /backup
+#   TZ                           时区，默认 Asia/Shanghai
+services:
+  starfilesync:
+    image: ghcr.io/huanfeng/starfilesync:${STARFILESYNC_VERSION:-latest}
+    container_name: starfilesync
+    hostname: ${STARFILESYNC_NODE_NAME:-starfilesync}
+    restart: unless-stopped
+    # 要读取不同用户的文件，因此容器内用 root；只备份自己的文件时可改成 "1000:1000"，并先把 data、backup 目录的属主改过来
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      - "${STARFILESYNC_PORT:-8730}:8730"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      STARFILESYNC_ADMIN_PASSWORD: ${STARFILESYNC_ADMIN_PASSWORD:?请先在 .env 中设置 STARFILESYNC_ADMIN_PASSWORD}
+    volumes:
+      - ./data:/data
+      - ${SOURCE_DIR:-/home}:/source:ro
+      - ${BACKUP_DIR:-./backup}:/backup
+    # 正在进行的备份需要时间收尾
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8730/api/setup/status"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s

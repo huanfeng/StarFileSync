@@ -10,8 +10,8 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // ApplyRetention 把来源 src 的源目录级保留策略设为 r，然后按生效策略删除过期快照，返回删除的快照数。
@@ -47,17 +47,17 @@ func ApplyTaskRetention(ctx context.Context, m *repomgr.Manager, t store.Task, r
 // taskRetention 返回任务保留设置对应的源目录级保留策略。
 //
 // r 为 nil 时返回显式永久保留，而不是清除源目录级设置：kopia 合并策略时总会叠加内置默认保留
-// （latest10/daily7…），仓库全局策略若不是 wfs 写入的永久保留（kopia CLI 建的仓库、用户用 CLI
+// （latest10/daily7…），仓库全局策略若不是 starfilesync 写入的永久保留（kopia CLI 建的仓库、用户用 CLI
 // 改过全局策略等），清除后 expire 会真的删除快照。
 func taskRetention(r *store.Retention) policy.RetentionPolicy {
 	if r == nil {
 		return keepForeverRetention()
 	}
-	// 所有 Keep* 字段（包括 kopia 有而 store.Retention 没有的 KeepHourly/KeepAnnual）都显式写入，
+	// 所有 Keep* 字段（包括 kopia 有而 store.Retention 没有的 KeepAnnual）都显式写入，
 	// 用户留 0 的字段写成显式 0：否则会继承全局策略的值。
 	return policy.RetentionPolicy{
 		KeepLatest:  optInt(r.KeepLatest),
-		KeepHourly:  optInt(0),
+		KeepHourly:  optInt(r.KeepHourly),
 		KeepDaily:   optInt(r.KeepDaily),
 		KeepWeekly:  optInt(r.KeepWeekly),
 		KeepMonthly: optInt(r.KeepMonthly),
@@ -86,7 +86,7 @@ func withWriter(ctx context.Context, m *repomgr.Manager, repoID string, fn func(
 	defer rep.Close(ctx) //nolint:errcheck
 
 	var n int
-	err = repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "wfs:retention"},
+	err = repo.WriteSession(ctx, rep, repo.WriteSessionOptions{Purpose: "starfilesync:retention"},
 		func(ctx context.Context, w repo.RepositoryWriter) error {
 			var err error
 			n, err = fn(ctx, w)
@@ -120,7 +120,7 @@ func setSourceRetention(ctx context.Context, w repo.RepositoryWriter, src snapsh
 	if err != nil {
 		return err
 	}
-	// IgnoreIdenticalSnapshots 不属于 wfs 管理的保留设置，沿用来源策略原值。
+	// IgnoreIdenticalSnapshots 不属于 starfilesync 管理的保留设置，沿用来源策略原值。
 	rp.IgnoreIdenticalSnapshots = p.RetentionPolicy.IgnoreIdenticalSnapshots
 	if found && retentionEqual(p.RetentionPolicy, rp) {
 		return nil

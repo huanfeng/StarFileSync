@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // Message 是待发送的通知。Payload 是通用 Webhook 的请求体。
@@ -143,12 +143,20 @@ func (n *Notifier) Handle(ev runner.Event) {
 	}
 }
 
+// throttleKey 按渠道和任务节流；校验结果没有任务，按备份库节流。
+func throttleKey(ch store.NotifyChannel, ev runner.Event) string {
+	if ev.Verify {
+		return ch.ID + "\x00verify:" + ev.TargetID
+	}
+	return ch.ID + "\x00" + ev.Task.ID
+}
+
 func (n *Notifier) dispatch(ch store.NotifyChannel, ev runner.Event, recovery bool) {
 	now := n.now()
 	if recovery {
 		// 恢复通知发出后这一轮故障已结束：清除节流状态，新一轮故障的第一次失败不能被旧窗口吞掉。
 		n.mu.Lock()
-		delete(n.throttle, ch.ID+"\x00"+ev.Task.ID)
+		delete(n.throttle, throttleKey(ch, ev))
 		n.mu.Unlock()
 	}
 	switch {
@@ -159,8 +167,7 @@ func (n *Notifier) dispatch(ch store.NotifyChannel, ev runner.Event, recovery bo
 			n.mu.Unlock()
 			return
 		}
-		n.digest[ch.ID] = append(n.digest[ch.ID], digestEntry{line: fmt.Sprintf("- 任务「%s」→ 目标「%s」%s（%s）",
-			ev.Task.Name, ev.TargetName, statusWord[ev.Run.Status], now.Format("01-02 15:04"))})
+		n.digest[ch.ID] = append(n.digest[ch.ID], digestEntry{line: digestLine(ev, now)})
 		n.mu.Unlock()
 		return
 	case ch.Mode == "throttle" && !recovery:
@@ -168,7 +175,7 @@ func (n *Notifier) dispatch(ch store.NotifyChannel, ev runner.Event, recovery bo
 		if minutes <= 0 {
 			minutes = 60
 		}
-		key := ch.ID + "\x00" + ev.Task.ID
+		key := throttleKey(ch, ev)
 		n.mu.Lock()
 		st := n.throttle[key]
 		if st != nil && now.Sub(st.last) < time.Duration(minutes)*time.Minute {
@@ -197,9 +204,12 @@ func (n *Notifier) buildMessage(ev runner.Event, recovery bool) Message {
 	node := n.nodeName
 	n.mu.Unlock()
 	word := statusWord[ev.Run.Status]
-	title := fmt.Sprintf("[wind-filesync] 任务「%s」%s", ev.Task.Name, word)
+	if ev.Verify {
+		return verifyMessage(ev, node, recovery)
+	}
+	title := fmt.Sprintf("[StarFileSync] 任务「%s」%s", ev.Task.Name, word)
 	if recovery {
-		title = fmt.Sprintf("[wind-filesync] 任务「%s」已恢复", ev.Task.Name)
+		title = fmt.Sprintf("[StarFileSync] 任务「%s」已恢复", ev.Task.Name)
 	}
 	text := fmt.Sprintf("任务「%s」→ 目标「%s」%s", ev.Task.Name, ev.TargetName, word)
 	if ev.Run.Message != "" {
@@ -229,6 +239,45 @@ func (n *Notifier) buildMessage(ev runner.Event, recovery bool) Message {
 		payload["finishedAt"] = nil
 	}
 	return Message{Title: title, Text: text, Payload: payload}
+}
+
+// digestLine 是每日汇总中的一行。
+func digestLine(ev runner.Event, now time.Time) string {
+	at := now.Format("01-02 15:04")
+	if ev.Verify {
+		return fmt.Sprintf("- 备份库「%s」完整性校验%s（%s）", ev.TargetName, verifyWord(ev), at)
+	}
+	return fmt.Sprintf("- 任务「%s」→ 目标「%s」%s（%s）", ev.Task.Name, ev.TargetName, statusWord[ev.Run.Status], at)
+}
+
+func verifyWord(ev runner.Event) string {
+	if ev.Run.Status == "success" {
+		return "已恢复正常"
+	}
+	return "未通过"
+}
+
+// verifyMessage 是备份库完整性校验结果的通知。
+func verifyMessage(ev runner.Event, node string, recovery bool) Message {
+	text := fmt.Sprintf("备份库「%s」完整性校验%s：%s", ev.TargetName, verifyWord(ev), ev.Run.Message)
+	if !recovery {
+		text += "\n请尽快检查存储，并确认另一份备份可用。"
+	}
+	if node != "" {
+		text += "\n节点：" + node
+	}
+	return Message{
+		Title: fmt.Sprintf("[StarFileSync] 备份库「%s」完整性校验%s", ev.TargetName, verifyWord(ev)),
+		Text:  text,
+		Payload: map[string]any{
+			"event":      "verify_finished",
+			"target":     map[string]any{"kind": ev.TargetKind, "id": ev.TargetID, "name": ev.TargetName},
+			"status":     ev.Run.Status,
+			"message":    ev.Run.Message,
+			"startedAt":  ev.Run.StartedAt.Format(time.RFC3339),
+			"errorCount": ev.Run.ErrorCount,
+		},
+	}
 }
 
 // tick 检查 digest 渠道是否需要汇总：当天已过 DigestAt 且今天还没汇总过就发，
@@ -276,7 +325,7 @@ func (n *Notifier) tick(now time.Time) {
 		if node != "" {
 			text += "\n节点：" + node
 		}
-		title := fmt.Sprintf("[wind-filesync] 每日汇总（%d 条）", total)
+		title := fmt.Sprintf("[StarFileSync] 每日汇总（%d 条）", total)
 		n.enqueue(ch, Message{Title: title, Text: text, Payload: map[string]any{
 			"event": "digest", "message": text, "count": total,
 		}})
@@ -348,7 +397,7 @@ func (n *Notifier) Test(ctx context.Context, channelID string) error {
 		text += "\n节点：" + node
 	}
 	return n.send(ctx, ch, Message{
-		Title: "[wind-filesync] 测试通知", Text: text,
+		Title: "[StarFileSync] 测试通知", Text: text,
 		Payload: map[string]any{"event": "test", "message": text},
 	})
 }

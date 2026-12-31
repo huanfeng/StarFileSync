@@ -16,7 +16,7 @@ import (
 	"github.com/kopia/kopia/fs"
 	rclonefs "github.com/rclone/rclone/fs"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 const (

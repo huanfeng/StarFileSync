@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 type fakeSender struct {
@@ -265,4 +265,21 @@ func TestNotify_ThrottleResetsAfterRecovery(t *testing.T) {
 	clk.add(5 * time.Minute) // 距首次失败仅 10 分钟，仍在 60 分钟窗口内
 	n.Handle(ev("failed", "success"))
 	waitN(t, fs, 3)
+}
+
+func TestNotify_Verify(t *testing.T) {
+	n, fs, _ := setup(t, store.NotifyChannel{ID: "c1", Name: "c1", Mode: "throttle", NotifyRecovery: true})
+	e := runner.Event{Task: store.Task{Name: "主库"}, TargetKind: "repo", TargetID: "r1", TargetName: "主库", Verify: true,
+		Run: store.Run{Status: "failed", Message: "发现 1 处错误"}}
+	n.Handle(e)
+	other := e
+	other.TargetID, other.TargetName = "r2", "副库"
+	n.Handle(other) // 不同备份库分别节流
+	n.Handle(e)     // 同一备份库被节流
+	waitN(t, fs, 2)
+	settle()
+	got := fs.texts()
+	if len(got) != 2 || !strings.Contains(got[0]+got[1], "备份库「主库」完整性校验未通过：发现 1 处错误") || !strings.Contains(got[0]+got[1], "副库") {
+		t.Fatalf("got %v", got)
+	}
 }

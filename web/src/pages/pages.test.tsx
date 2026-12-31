@@ -242,6 +242,8 @@ describe('Overview stop', () => {
     await act(async () => done({ ok: true }))
     // 请求已返回但运行尚未退出：仍禁用，避免再点得到 409
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已请求停止'))
+    // 等确认框的关闭动画结束，页面上的按钮才重新可被查到
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByRole('button', { name: '停止' })).toBeDisabled()
     // 运行结束后按钮消失；再次运行时恢复可用
     status.mockResolvedValue([{ ...runningStatus, running: false }])
@@ -328,7 +330,7 @@ describe('Repos', () => {
     ])
     renderPage(<Repos />)
     expect(await screen.findByText('仓库2')).toBeInTheDocument()
-    const warnings = screen.getAllByText('该备份库的全局保留策略不是永久保留；wfs 任务仍按任务设置保留')
+    const warnings = screen.getAllByText('该备份库的全局保留策略不是永久保留；starfilesync 任务仍按任务设置保留')
     expect(warnings).toHaveLength(1)
   })
 
@@ -343,5 +345,23 @@ describe('Repos', () => {
     expect(del).not.toHaveBeenCalled()
     await userEvent.click(within(dlg).getByRole('button', { name: '断开' }))
     await waitFor(() => expect(del).toHaveBeenCalledWith('r1'))
+  })
+})
+
+describe('Repos 完整性校验', () => {
+  it('显示最近结果，点「立即校验」调用接口；进行中时按钮禁用', async () => {
+    vi.spyOn(api, 'listEndpoints').mockResolvedValue([])
+    vi.spyOn(api, 'listRepos').mockResolvedValue([
+      { ...repo1, lastVerify: { at: '2026-01-02T03:04:05Z', ok: false, message: '缺少数据块' } },
+      { ...repo1, id: 'r2', name: '仓库2', busy: true },
+    ])
+    const verify = vi.spyOn(api, 'verifyRepo').mockResolvedValue({ ok: true })
+    renderPage(<Repos />)
+    expect(await screen.findByText('未通过')).toBeInTheDocument()
+    expect(screen.getByText('维护或校验中…')).toBeInTheDocument()
+    const [first, second] = screen.getAllByRole('button', { name: '立即校验' })
+    expect(second).toBeDisabled()
+    await userEvent.click(first)
+    expect(verify).toHaveBeenCalledWith('r1')
   })
 })

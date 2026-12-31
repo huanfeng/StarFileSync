@@ -1,12 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Loader2 } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
+import { Button, Card, cn, TopBar } from '@star/ui'
 import { api, ApiError } from '../../api'
-import { Button } from '../../components/ui/button'
-import { Card } from '../../components/ui/card'
-import { cn } from '../../lib/cn'
 import { qk, useEndpoints, useRepos } from '../../lib/queries'
 import { ModeStep } from './sections/ModeStep'
 import { RepoSection } from './sections/RepoSection'
@@ -23,6 +21,7 @@ import {
   isRepoChoiceReady,
   isScheduleValid,
   isSourceValid,
+  multiSources,
   repoChoiceFromLocate,
   repoMode,
   type RepoChoice,
@@ -30,7 +29,7 @@ import {
 } from './wizardModel'
 
 const steps = [
-  { title: '任务类型', desc: '选择备份或镜像' },
+  { title: '任务类型', desc: '需要找回旧版本选备份，需要直接查看文件选镜像' },
   { title: '源', desc: '指定要备份或镜像的源目录' },
   { title: '目标', desc: '' },
   { title: '运行计划', desc: '设置自动运行方式；任务创建后仍可手动运行' },
@@ -217,7 +216,7 @@ export function TaskWizard() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4">
-      <h1 className="text-lg font-semibold">新建任务</h1>
+      <TopBar title="新建任务" />
 
       <ol aria-label="步骤" className="flex flex-wrap gap-1">
         {steps.map((st, i) => {
@@ -231,13 +230,13 @@ export function TaskWizard() {
                 disabled={!reachable(n) || submitting}
                 onClick={() => goto(n)}
                 className={cn(
-                  'flex items-center gap-1.5 rounded-sm px-2 py-1 text-sm transition-colors disabled:opacity-50',
+                  'flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm transition-colors disabled:opacity-50',
                   n === step ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-surface-hover hover:text-text',
                 )}
               >
                 <span
                   className={cn(
-                    'inline-flex size-5 items-center justify-center rounded-sm border text-xs',
+                    'inline-flex size-5 items-center justify-center rounded-full border text-xs',
                     n === step ? 'border-accent' : 'border-border',
                   )}
                 >
@@ -250,7 +249,7 @@ export function TaskWizard() {
         })}
       </ol>
 
-      <Card className="flex flex-col gap-4 p-4 md:p-5">
+      <Card className="flex flex-col gap-5 p-5">
         <div>
           <h2 className="text-base font-semibold">{current.title}</h2>
           {desc && <p className="mt-0.5 text-xs text-muted">{desc}</p>}
@@ -258,7 +257,14 @@ export function TaskWizard() {
 
         {step === 1 && <ModeStep value={s.mode} onChange={(mode) => patch({ mode })} />}
         {step === 2 && (
-          <SourceSection source={s.source} onChange={(source) => patch({ source })} remote={remote} onRemoteChange={setRemote} />
+          <SourceSection
+          source={s.source}
+          onChange={(source) => patch({ source })}
+          remote={remote}
+          onRemoteChange={setRemote}
+          paths={s.sourcePaths}
+          onPathsChange={s.mode === 'backup' ? (sourcePaths) => patch({ sourcePaths }) : undefined}
+        />
         )}
         {step === 3 && (
           <TargetSection
@@ -288,6 +294,7 @@ export function TaskWizard() {
             watch={s.watch}
             onWatchChange={(watch) => patch({ watch })}
             localSource={!remote}
+          multiSource={multiSources(s) !== null}
           />
         )}
         {step === 5 && (
@@ -305,13 +312,13 @@ export function TaskWizard() {
         )}
 
         {error && (
-          <p role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          <p role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
             {error}
           </p>
         )}
 
         <div className="flex items-center gap-2 border-t border-border pt-4">
-          <Button variant="ghost" onClick={() => navigate('/tasks')}>
+          <Button disabled={submitting} onClick={() => navigate('/tasks')}>
             取消
           </Button>
           <div className="ml-auto flex gap-2">
@@ -325,8 +332,7 @@ export function TaskWizard() {
                 下一步
               </Button>
             ) : (
-              <Button variant="primary" disabled={submitting || ![1, 2, 3, 4, 5].every(stepValid)} onClick={submit}>
-                {submitting && <Loader2 className="size-4 motion-safe:animate-spin" />}
+              <Button variant="primary" loading={submitting} disabled={![1, 2, 3, 4, 5].every(stepValid)} onClick={submit}>
                 创建
               </Button>
             )}

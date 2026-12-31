@@ -22,13 +22,13 @@ import (
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot/policy"
 
-	"github.com/huanfeng/wind-filesync/internal/blobstore"
-	"github.com/huanfeng/wind-filesync/internal/config"
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
-	"github.com/huanfeng/wind-filesync/internal/notify"
-	"github.com/huanfeng/wind-filesync/internal/repomgr"
-	"github.com/huanfeng/wind-filesync/internal/runner"
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/blobstore"
+	"github.com/huanfeng/starfilesync/internal/config"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/notify"
+	"github.com/huanfeng/starfilesync/internal/repomgr"
+	"github.com/huanfeng/starfilesync/internal/runner"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // blobstore 只能注册一次 resolver，经 curStore 间接取端点。
@@ -58,7 +58,7 @@ type testEnv struct {
 func newEnv(t *testing.T) *testEnv {
 	t.Helper()
 	cfg := config.Config{DataDir: t.TempDir(), NodeName: "node"}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "wfs.db"))
+	st, err := store.Open(filepath.Join(cfg.DataDir, "starfilesync.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestAPI_RequiresLogin(t *testing.T) {
 		t.Fatalf("login = %d", code)
 	}
 	c := hdr.Get("Set-Cookie")
-	if !strings.Contains(c, "wfs_session=") || !strings.Contains(c, "HttpOnly") || !strings.Contains(c, "SameSite=Strict") {
+	if !strings.Contains(c, "starfilesync_session=") || !strings.Contains(c, "HttpOnly") || !strings.Contains(c, "SameSite=Strict") {
 		t.Fatalf("cookie = %q", c)
 	}
 	e.call("GET", "/api/tasks", nil, 200, nil)
@@ -274,7 +274,7 @@ func TestAPI_RepoRetentionWarning(t *testing.T) {
 		return out
 	}
 	if w := warnings(); w[r1.ID] {
-		t.Fatalf("wfs-created repo must not warn: %v", w)
+		t.Fatalf("starfilesync-created repo must not warn: %v", w)
 	}
 
 	ctx := context.Background()
@@ -588,6 +588,14 @@ func TestAPI_RecoveryInfoRemoteKinds(t *testing.T) {
 	smb := put(endpoint.Endpoint{ID: "smb", Name: "smb", Kind: endpoint.KindSMB, Path: "share/dir",
 		Params:  map[string]string{"host": "nas", "user": "bob"},
 		Secrets: map[string]string{"pass": "SmbPwSecret"}}, "sub")
+	sftp := put(endpoint.Endpoint{ID: "sftp", Name: "sftp", Kind: endpoint.KindSFTP, Path: "srv/bk",
+		Params:  map[string]string{"host": "nas", "user": "bob"},
+		Secrets: map[string]string{"pass": "SmbPwSecret"}}, "sub")
+	for _, w := range []string{"kopia repo connect sftp", "--host nas --port 22 --username bob --path /srv/bk/sub", "<SFTP_PASSWORD>"} {
+		if !strings.Contains(sftp, w) {
+			t.Errorf("sftp missing %q:\n%s", w, sftp)
+		}
+	}
 	for _, w := range []string{"//nas/share", "kopia repo connect filesystem --path"} {
 		if !strings.Contains(smb, w) {
 			t.Errorf("smb missing %q:\n%s", w, smb)
@@ -1302,4 +1310,53 @@ func TestAPI_CancelRun(t *testing.T) {
 
 	e.call("POST", "/api/logout", nil, 204, nil)
 	e.call("POST", "/api/tasks/"+tk.ID+"/cancel", nil, 401, nil)
+}
+
+func TestAPI_MultiSourceTask(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	ep, _ := e.localEndpoint()
+	r1, _ := e.repo(ep, "a", "pw")
+	dir, other := t.TempDir(), t.TempDir()
+	file := filepath.Join(other, "x.conf")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := func(kv ...any) map[string]any {
+		m := map[string]any{"name": "m", "sourcePaths": []string{dir, file}, "targetRepoIds": []string{r1.ID},
+			"schedule": map[string]any{"kind": "manual"}, "enabled": true,
+			"retention": map[string]any{"keepLatest": 0, "keepHourly": 24, "keepDaily": 14, "keepWeekly": 8, "keepMonthly": 12}}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	for name, bad := range map[string]map[string]any{
+		"with sourcePath": body("sourcePath", dir), "watch": body("watch", true),
+		"relative": body("sourcePaths", []string{"rel"}), "nested": body("sourcePaths", []string{dir, filepath.Join(dir, "sub")}),
+		"duplicate": body("sourcePaths", []string{dir, dir + "/"}), "root": body("sourcePaths", []string{"/", dir}),
+		"mirror": body("mode", "mirror", "targetRepoIds", []string{}, "mirrorTargets", []any{mt(ep, "z")}),
+	} {
+		if code, b, _ := e.do("POST", "/api/tasks", bad); code != 400 {
+			t.Errorf("%s: code = %d %s", name, code, b)
+		}
+	}
+	var id idResp
+	e.call("POST", "/api/tasks", body(), 201, &id)
+	var got struct {
+		SourcePaths []string       `json:"sourcePaths"`
+		Retention   map[string]int `json:"retention"`
+	}
+	e.call("GET", "/api/tasks/"+id.ID, nil, 200, &got)
+	if len(got.SourcePaths) != 2 || got.SourcePaths[1] != file || got.Retention["keepHourly"] != 24 {
+		t.Fatalf("round trip = %+v", got)
+	}
+	// 镜像目标不能覆盖多源任务的任何一个来源。
+	mep := map[string]any{"name": "over", "kind": "local", "path": other}
+	var epID idResp
+	e.call("POST", "/api/endpoints", mep, 201, &epID)
+	src := t.TempDir()
+	if code, b, _ := e.do("POST", "/api/tasks", mirrorTask("mm", src, mt(epID.ID, ""))); code != 400 {
+		t.Errorf("mirror over a source file: code = %d %s", code, b)
+	}
 }

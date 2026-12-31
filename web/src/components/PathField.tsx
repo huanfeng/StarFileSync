@@ -1,9 +1,7 @@
 import { FolderOpen } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
+import { Button, Input, Label } from '@star/ui'
 import { PathPicker, type PickerSource } from './PathPicker'
-import { Button } from './ui/button'
-import { Input } from './ui/input'
-import { Label } from './ui/label'
 
 export interface PathFieldProps {
   value: string
@@ -21,7 +19,7 @@ export function PathField({ value, onChange, source, placeholder, label, hint, e
   const id = useId()
   const [open, setOpen] = useState(false)
   return (
-    <div className="flex flex-col gap-1">
+    <div className="grid content-start gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       <div className="flex gap-2">
         <Input
@@ -32,7 +30,7 @@ export function PathField({ value, onChange, source, placeholder, label, hint, e
           aria-invalid={error ? true : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
-        <Button disabled={!source} onClick={() => setOpen(true)}>
+        <Button type="button" disabled={!source} onClick={() => setOpen(true)}>
           <FolderOpen className="size-4" />
           浏览…
         </Button>
@@ -42,7 +40,7 @@ export function PathField({ value, onChange, source, placeholder, label, hint, e
           {error}
         </p>
       ) : hint ? (
-        <p className="text-xs text-muted">{hint}</p>
+        <p className="text-xs leading-relaxed text-muted">{hint}</p>
       ) : null}
       {source && (
         <PathPicker

@@ -1,15 +1,17 @@
+import { configureTheme, setTheme, ThemeToggle } from '@star/ui'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type AppInfo } from '../api'
-import * as theme from '../lib/theme'
-import { ThemeToggle } from '../components/shell/ThemeToggle'
+import { STORAGE_PREFIX } from '../lib/brand'
 import { Settings } from './Settings'
 
+beforeEach(() => configureTheme({ storagePrefix: STORAGE_PREFIX }))
 afterEach(() => {
   vi.restoreAllMocks()
+  setTheme('system')
   localStorage.clear()
 })
 
@@ -122,9 +124,11 @@ describe('Settings', () => {
       </>,
     )
     const u = userEvent.setup()
-    expect(screen.getByRole('button', { name: '切换主题' })).toHaveAttribute('title', expect.stringContaining('跟随系统'))
+    await u.hover(screen.getByRole('button', { name: '切换主题' }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('跟随系统')
     await u.click(screen.getByRole('radio', { name: '深色' }))
-    expect(screen.getByRole('button', { name: '切换主题' })).toHaveAttribute('title', expect.stringContaining('主题：深色'))
+    await u.hover(screen.getByRole('button', { name: '切换主题' }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('主题:深色')
     // 侧栏切换：深色 → 跟随系统，设置页单选同步
     await u.click(screen.getByRole('button', { name: '切换主题' }))
     expect(screen.getByRole('radio', { name: '跟随系统' })).toBeChecked()
@@ -144,13 +148,16 @@ describe('Settings', () => {
     await waitFor(() => expect(vi.mocked(api.info).mock.calls.length).toBeGreaterThan(calls))
   })
 
-  it('选择「跟随系统」调用 setTheme(system)', async () => {
-    localStorage.setItem('wfs-theme', 'dark')
-    const spy = vi.spyOn(theme, 'setTheme').mockImplementation(() => {})
+  it('选择「跟随系统」后清除已保存的深色并立即生效', async () => {
+    setTheme('dark')
+    expect(localStorage.getItem('starfilesync-theme')).toBe('dark')
     renderPage()
     const u = userEvent.setup()
+    expect(screen.getByRole('radio', { name: '深色' })).toBeChecked()
     await u.click(screen.getByRole('radio', { name: '跟随系统' }))
-    expect(spy).toHaveBeenCalledWith('system')
+    expect(screen.getByRole('radio', { name: '跟随系统' })).toBeChecked()
+    expect(localStorage.getItem('starfilesync-theme')).toBeNull()
+    expect(document.documentElement).not.toHaveClass('dark')
   })
 
   it('关于卡片显示 info 各字段', async () => {

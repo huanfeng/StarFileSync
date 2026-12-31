@@ -1,15 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
+import { Badge, Button, Field, Input, Label, Switch, TopBar } from '@star/ui'
 import { api, type Task } from '../../api'
-import { Badge } from '../../components/ui/badge'
-import { Button } from '../../components/ui/button'
-import { Field } from '../../components/ui/field'
-import { Input } from '../../components/ui/input'
-import { Label } from '../../components/ui/label'
-import { Switch } from '../../components/ui/switch'
 import { qk, useEndpoints, useRepos, useTasks } from '../../lib/queries'
 import { AdvancedSection } from './sections/AdvancedSection'
 import { SectionCard } from './sections/controls'
@@ -23,6 +17,7 @@ import {
   isMirrorTargetsValid,
   isScheduleValid,
   isSourceValid,
+  multiSources,
   stateFromTask,
   type WizardState,
 } from './wizardModel'
@@ -103,14 +98,14 @@ function EditForm({ task }: { task: Task }) {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4">
-      <h1 className="text-lg font-semibold">编辑任务</h1>
+      <TopBar title="编辑任务" />
 
       <SectionCard title="基本">
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
           <Field label="任务名称">
             <Input value={s.name} onChange={(e) => patch({ name: e.target.value })} />
           </Field>
-          <div className="flex h-8 items-center gap-2">
+          <div className="flex h-9 items-center gap-2">
             <Switch id={enabledId} checked={enabled} onCheckedChange={setEnabled} />
             <Label htmlFor={enabledId}>启用</Label>
           </div>
@@ -123,7 +118,14 @@ function EditForm({ task }: { task: Task }) {
       </SectionCard>
 
       <SectionCard title="源">
-        <SourceSection source={s.source} onChange={(source) => patch({ source })} remote={remote} onRemoteChange={setRemote} />
+        <SourceSection
+          source={s.source}
+          onChange={(source) => patch({ source })}
+          remote={remote}
+          onRemoteChange={setRemote}
+          paths={s.sourcePaths}
+          onPathsChange={s.mode === 'backup' ? (sourcePaths) => patch({ sourcePaths }) : undefined}
+        />
       </SectionCard>
 
       <SectionCard
@@ -140,7 +142,7 @@ function EditForm({ task }: { task: Task }) {
                   <label className="flex items-center gap-2 text-sm">
                     <input
                       type="checkbox"
-                      className="size-4 accent-[var(--accent)]"
+                      className="size-4"
                       checked={repoIds.includes(r.id)}
                       onChange={() => toggleRepo(r.id)}
                     />
@@ -165,6 +167,7 @@ function EditForm({ task }: { task: Task }) {
           watch={s.watch}
           onWatchChange={(watch) => patch({ watch })}
           localSource={!remote}
+          multiSource={multiSources(s) !== null}
         />
       </SectionCard>
 
@@ -173,15 +176,14 @@ function EditForm({ task }: { task: Task }) {
       </SectionCard>
 
       {error && (
-        <p role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <p role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           {error}
         </p>
       )}
 
       <div className="flex justify-end gap-2">
         <Button onClick={() => navigate('/tasks')}>取消</Button>
-        <Button variant="primary" disabled={!valid || saving} onClick={save}>
-          {saving && <Loader2 className="size-4 motion-safe:animate-spin" />}
+        <Button variant="primary" loading={saving} disabled={!valid} onClick={save}>
           保存
         </Button>
       </div>

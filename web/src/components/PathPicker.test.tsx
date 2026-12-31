@@ -94,3 +94,22 @@ describe('PathPicker', () => {
     expect(screen.getByRole('button', { name: '浏览…' })).toBeDisabled()
   })
 })
+
+describe('PathPicker Windows 盘符', () => {
+  it('从盘符列表进入目录，选中反斜杠路径；能回到盘符列表', async () => {
+    const browse = vi.spyOn(api, 'browseLocal').mockImplementation(async (p) =>
+      listing(p, p === '/' ? ['C:', 'D:'] : p === 'D:\\' ? ['Develop'] : []),
+    )
+    const onPick = vi.fn()
+    render(<Picker source={{ kind: 'local' }} initialPath="" onPick={onPick} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'D:' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Develop' }))
+    await waitFor(() => expect(browse).toHaveBeenLastCalledWith('D:\\Develop'))
+    await userEvent.click(screen.getByRole('button', { name: '选择当前目录' }))
+    expect(onPick).toHaveBeenCalledWith('D:\\Develop')
+    await userEvent.click(screen.getByRole('button', { name: '上一级' }))
+    await waitFor(() => expect(browse).toHaveBeenLastCalledWith('D:\\'))
+    await userEvent.click(screen.getByRole('button', { name: '上一级' }))
+    await waitFor(() => expect(browse).toHaveBeenLastCalledWith('/'))
+  })
+})

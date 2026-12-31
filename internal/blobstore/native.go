@@ -13,7 +13,7 @@ import (
 	"github.com/kopia/kopia/repo/blob/s3"
 	"github.com/kopia/kopia/repo/blob/sharded"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // defaultS3Endpoint 是未配置 endpoint 参数时使用的 AWS S3 地址。

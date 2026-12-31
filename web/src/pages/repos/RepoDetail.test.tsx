@@ -4,8 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, type Snapshot, type Task } from '../../api'
-import { ConfirmProvider } from '../../components/ui/confirm'
-import { TooltipProvider } from '../../components/ui/tooltip'
 import '../../test-utils'
 import { BrowseRedirect } from './BrowseRedirect'
 import { RepoDetail } from './RepoDetail'
@@ -33,16 +31,12 @@ function renderAt(path: string) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
-        <TooltipProvider>
-          <ConfirmProvider>
-            <Routes>
-              <Route path="/repos" element={<div>列表页</div>} />
-              <Route path="/repos/:id" element={<RepoDetail />} />
-              <Route path="/browse" element={<BrowseRedirect />} />
-            </Routes>
-            <Where />
-          </ConfirmProvider>
-        </TooltipProvider>
+        <Routes>
+          <Route path="/repos" element={<div>列表页</div>} />
+          <Route path="/repos/:id" element={<RepoDetail />} />
+          <Route path="/browse" element={<BrowseRedirect />} />
+        </Routes>
+        <Where />
       </MemoryRouter>
     </QueryClientProvider>,
   )

@@ -2,9 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Button, Card, TopBar } from '@star/ui'
 import { api } from '../../api'
-import { Button } from '../../components/ui/button'
-import { Card } from '../../components/ui/card'
 import { useRepos, useTasks } from '../../lib/queries'
 import { ErrorBar } from './ErrorBar'
 import { FileBrowser } from './FileBrowser'
@@ -31,7 +30,8 @@ export function RepoDetail() {
 
   // 源路径对应的备份任务名（只看写入本备份库的备份任务）
   const sourceName = (source: string) =>
-    tasks.data?.find((t) => t.mode === 'backup' && t.sourcePath === source && t.targetRepoIds.includes(id))?.name
+    tasks.data?.find((t) => t.mode === 'backup' && (t.sourcePaths?.length ? `sources:${t.id}` : t.sourcePath) === source && t.targetRepoIds.includes(id))?.name ??
+    (source.startsWith('sources:') ? '其他多来源任务' : undefined)
 
   const groups = groupSnapshots(snaps.data ?? [], sourceName)
   const all = groups.flatMap((g) => g.snaps)
@@ -47,6 +47,7 @@ export function RepoDetail() {
   if (!repo) {
     return (
       <div className="flex flex-col gap-3">
+        <TopBar title="备份库" />
         <ErrorBar message={loadError?.message} />
         <p className="text-sm text-muted">备份库不存在或已被删除</p>
         <div>
@@ -60,14 +61,14 @@ export function RepoDetail() {
 
   return (
     <div className="flex flex-col gap-4">
+      <TopBar title={repo.name} />
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="ghost" size="sm" asChild>
+        <Button variant="ghost" size="sm" className="-ml-3" asChild>
           <Link to="/repos">
             <ArrowLeft className="size-4" />
             备份库
           </Link>
         </Button>
-        <h1 className="text-lg font-semibold">{repo.name}</h1>
         {taskId !== '' && (
           <span className="flex items-center gap-2 text-sm text-muted">
             仅显示任务「{filterTask?.name ?? taskId}」的版本

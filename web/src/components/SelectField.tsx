@@ -1,31 +1,40 @@
-import { useId, type ComponentProps, type ReactNode } from 'react'
-import { Label } from './ui/label'
-import { Select, SelectContent, SelectTrigger, SelectValue } from './ui/select'
+import { cn, Field, Label, Select, type Option } from '@star/ui'
+import { useId, type ReactNode } from 'react'
 
-/** 标签 + 下拉框。Radix Select 的根节点不接收 id，所以要把 id 放到 Trigger 上，标签才能关联到控件 */
+/** 标签 + 下拉框。starui 的 Select 不接收 aria-label，不想显示标签时用 hideLabel 只留给读屏软件 */
 export function SelectField({
   label,
   hint,
-  placeholder,
-  children,
-  ...selectProps
+  hideLabel,
+  className,
+  ...select
 }: {
   label: string
   hint?: ReactNode
+  hideLabel?: boolean
+  /** 作用在下拉框上（如宽度） */
+  className?: string
+  value: string
+  onValueChange(v: string): void
+  options: Option[]
   placeholder?: string
-  children: ReactNode
-} & Omit<ComponentProps<typeof Select>, 'children'>) {
+  disabled?: boolean
+}) {
   const id = useId()
+  const control = <Select id={id} className={cn('data-[placeholder]:text-muted', className)} {...select} />
+  if (!hideLabel) {
+    return (
+      <Field label={label} hint={hint}>
+        {control}
+      </Field>
+    )
+  }
   return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
-      <Select {...selectProps}>
-        <SelectTrigger id={id}>
-          <SelectValue placeholder={placeholder} />
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
-      {hint && <p className="text-xs text-muted">{hint}</p>}
+    <div>
+      <Label htmlFor={id} className="sr-only">
+        {label}
+      </Label>
+      {control}
     </div>
   )
 }

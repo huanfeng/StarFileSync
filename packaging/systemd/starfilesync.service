@@ -1,0 +1,28 @@
+[Unit]
+Description=StarFileSync backup service
+Documentation=https://github.com/huanfeng/StarFileSync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 备份要能读取任意用户的文件，恢复要能写回原处，因此默认以 root 运行。
+# 只备份某个用户的文件时，可用 systemctl edit starfilesync 改 User=，并把 /var/lib/starfilesync 的属主改成该用户。
+User=root
+Environment=HOME=/root
+Environment=STARFILESYNC_DATA_DIR=/var/lib/starfilesync
+EnvironmentFile=-/etc/starfilesync/starfilesync.env
+ExecStart=/usr/local/bin/starfilesync
+Restart=on-failure
+RestartSec=5
+# 正在进行的备份需要时间收尾
+TimeoutStopSec=90
+StateDirectory=starfilesync
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+
+[Install]
+WantedBy=multi-user.target

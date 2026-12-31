@@ -10,7 +10,7 @@ import (
 
 	"github.com/kopia/kopia/fs"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // newLocalRemote 返回 rclone local 后端上 dir 对应的 kopia 目录。

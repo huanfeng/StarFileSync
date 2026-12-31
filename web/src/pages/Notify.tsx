@@ -2,17 +2,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Send, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { Badge, Button, Card, Field, Input, Label, Switch, TopBar, useConfirm } from '@star/ui'
 import { api, type NotifyChannel, type NotifyChannelInput } from '../api'
 import { SelectField } from '../components/SelectField'
-import { Badge } from '../components/ui/badge'
-import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { useConfirm } from '../components/ui/confirm'
-import { Field } from '../components/ui/field'
-import { Input } from '../components/ui/input'
-import { Label } from '../components/ui/label'
-import { SelectItem } from '../components/ui/select'
-import { Switch } from '../components/ui/switch'
 import { qk, useNotifyChannels } from '../lib/queries'
 
 const modeLabel: Record<NotifyChannel['mode'], string> = { every: '每次', throttle: '限频', digest: '每日汇总' }
@@ -55,20 +47,22 @@ function ChannelForm({
   }
 
   return (
-    <Card className="max-w-xl p-4">
-      <form onSubmit={submit} className="flex flex-col gap-3">
+    <Card className="max-w-xl p-5">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         {error && (
-          <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+          <div role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
             {error}
           </div>
         )}
         <Field label="名称">
           <Input required value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <SelectField label="类型" value={kind} onValueChange={(v) => setKind(v as NotifyChannel['kind'])}>
-          <SelectItem value="feishu">飞书</SelectItem>
-          <SelectItem value="webhook">Webhook</SelectItem>
-        </SelectField>
+        <SelectField label="类型" value={kind} onValueChange={(v) => setKind(v as NotifyChannel['kind'])}
+          options={[
+            { value: 'feishu', label: '飞书' },
+            { value: 'webhook', label: 'Webhook' },
+          ]}
+        />
         <Field label="URL">
           <Input required value={url} onChange={(e) => setUrl(e.target.value)} />
         </Field>
@@ -77,11 +71,13 @@ function ChannelForm({
             <Input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} />
           </Field>
         )}
-        <SelectField label="通知方式" value={mode} onValueChange={(v) => setMode(v as NotifyChannel['mode'])}>
-          <SelectItem value="every">每次失败都通知</SelectItem>
-          <SelectItem value="throttle">限频（同一任务每 N 分钟最多一次）</SelectItem>
-          <SelectItem value="digest">每日汇总</SelectItem>
-        </SelectField>
+        <SelectField label="通知方式" value={mode} onValueChange={(v) => setMode(v as NotifyChannel['mode'])}
+          options={[
+            { value: 'every', label: '每次失败都通知' },
+            { value: 'throttle', label: '限频（同一任务每 N 分钟最多一次）' },
+            { value: 'digest', label: '每日汇总' },
+          ]}
+        />
         {mode === 'throttle' && (
           <Field label="限频间隔（分钟）">
             <Input type="number" min={0} value={throttle} onChange={(e) => setThrottle(Number(e.target.value))} />
@@ -104,7 +100,7 @@ function ChannelForm({
           <Button type="submit" variant="primary">
             保存
           </Button>
-          <Button onClick={onCancel}>取消</Button>
+          <Button type="button" onClick={onCancel}>取消</Button>
         </div>
       </form>
     </Card>
@@ -113,7 +109,7 @@ function ChannelForm({
 
 export function Notify() {
   const qc = useQueryClient()
-  const confirm = useConfirm()
+  const { confirm: ask, confirmNode } = useConfirm()
   const channels = useNotifyChannels()
   const [editing, setEditing] = useState<NotifyChannel | 'new' | null>(null)
   const [formErr, setFormErr] = useState<string | null>(null)
@@ -133,9 +129,9 @@ export function Notify() {
     }
   }
   async function remove(c: NotifyChannel) {
-    const ok = await confirm({
+    const ok = await ask({
       title: `删除通知渠道「${c.name}」？`,
-      confirmText: '删除',
+      confirmLabel: '删除',
       danger: true,
     })
     if (!ok) return
@@ -161,7 +157,7 @@ export function Notify() {
   if (editing) {
     return (
       <div className="flex flex-col gap-3">
-        <h2 className="text-base font-semibold">{editing === 'new' ? '新建通知渠道' : '编辑通知渠道'}</h2>
+        <TopBar title={editing === 'new' ? '新建通知渠道' : '编辑通知渠道'} />
         <ChannelForm
           key={editing === 'new' ? 'new' : editing.id}
           initial={editing === 'new' ? undefined : editing}
@@ -179,7 +175,9 @@ export function Notify() {
   const list = channels.data ?? []
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+      <TopBar title="通知渠道" />
+      {confirmNode}
+      <div className="flex items-center justify-between gap-x-4 gap-y-3 max-sm:flex-col max-sm:items-start">
         <p className="text-sm text-muted">任务失败时通过飞书或 Webhook 发送通知。</p>
         <Button variant="primary" onClick={() => setEditing('new')}>
           <Plus className="size-4" />
@@ -187,7 +185,7 @@ export function Notify() {
         </Button>
       </div>
       {channels.error && (
-        <div role="alert" className="rounded-sm bg-danger-soft px-3 py-2 text-sm text-danger">
+        <div role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">
           加载失败：{channels.error.message}
         </div>
       )}
@@ -197,7 +195,7 @@ export function Notify() {
         <Card className="p-8 text-center text-sm text-muted">暂无通知渠道</Card>
       ) : (
         <Card className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full whitespace-nowrap text-sm">
             <thead className="border-b border-border text-left text-xs text-muted">
               <tr>
                 <th className="px-3 py-2 font-medium">名称</th>

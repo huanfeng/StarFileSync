@@ -7,7 +7,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // RunEndpoints 打开源端点下的 srcSub 与目标端点下的 dstSub，然后执行 Run。

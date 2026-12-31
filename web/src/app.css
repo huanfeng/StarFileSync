@@ -1,0 +1,43 @@
+/* 只放本应用对 @star/ui 的少量调整；设计令牌、基础样式都在 @star/ui/styles.css */
+
+/* 中性色略偏青绿（starui 默认偏蓝紫），与默认的青色主题色协调 */
+:root {
+  --bg: oklch(0.985 0.004 200);
+  --surface-2: oklch(0.972 0.005 200);
+  --surface-hover: oklch(0.955 0.008 200);
+  --border: oklch(0.915 0.008 200);
+}
+.dark {
+  --bg: oklch(0.155 0.012 220);
+  --surface: oklch(0.2 0.014 220);
+  --surface-2: oklch(0.235 0.016 220);
+  --surface-hover: oklch(0.27 0.018 220);
+  --border: oklch(0.31 0.02 220);
+}
+
+/* 原生单选/复选框跟随主题色 */
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}
+
+/* @star/ui 的 Select 没有限制下拉高度，选项多时会超出屏幕；选中项过长时不截断会换行溢出 */
+[data-radix-popper-content-wrapper] > [role='listbox'] {
+  max-height: min(var(--radix-select-content-available-height, 60vh), 60vh);
+}
+[role='combobox'] > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 系统设置了「减少动态效果」时关闭 CSS 过渡与动画（motion 组件由 MotionConfig 处理） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

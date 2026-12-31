@@ -14,7 +14,7 @@ import (
 	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/fserrors"
 
-	"github.com/huanfeng/wind-filesync/internal/endpoint"
+	"github.com/huanfeng/starfilesync/internal/endpoint"
 )
 
 // fixture 准备源/目标两个本地目录，并通过 endpoint.NewFs 打开。
@@ -94,7 +94,7 @@ func readFile(t *testing.T, dir, rel string) (string, bool) {
 	return string(b), true
 }
 
-// countFiles 统计 dir 下的普通文件数（不含 .wfs-trash）。
+// countFiles 统计 dir 下的普通文件数（不含 .starfilesync-trash）。
 func countFiles(t *testing.T, dir string) int {
 	t.Helper()
 	n := 0
@@ -102,7 +102,7 @@ func countFiles(t *testing.T, dir string) int {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && d.Name() == ".wfs-trash" {
+		if d.IsDir() && d.Name() == ".starfilesync-trash" {
 			return filepath.SkipDir
 		}
 		if !d.IsDir() {
@@ -269,10 +269,10 @@ func TestMirror_TrashKeepsDeleted(t *testing.T) {
 	if _, ok := readFile(t, f.dstDir, "gone/old.txt"); ok {
 		t.Error("gone/old.txt still in dst")
 	}
-	if got, ok := readFile(t, f.dstDir, ".wfs-trash/2026-12-08/gone/old.txt"); !ok || got != "bye" {
+	if got, ok := readFile(t, f.dstDir, ".starfilesync-trash/2026-12-08/gone/old.txt"); !ok || got != "bye" {
 		t.Errorf("trash copy missing: ok=%v got=%q", ok, got)
 	}
-	if got, ok := readFile(t, f.dstDir, ".wfs-trash/2026-12-08/mod.txt"); !ok || got != "old" {
+	if got, ok := readFile(t, f.dstDir, ".starfilesync-trash/2026-12-08/mod.txt"); !ok || got != "old" {
 		t.Errorf("overwritten file not in trash: ok=%v got=%q", ok, got)
 	}
 }
@@ -296,27 +296,27 @@ func TestMirror_TrashPurgeOld(t *testing.T) {
 	f := newFixture(t)
 	f.options.TrashDays = 30
 	writeFile(t, f.srcDir, "a.txt", "a")
-	writeFile(t, f.dstDir, ".wfs-trash/2026-10-01/x.txt", "old")
-	writeFile(t, f.dstDir, ".wfs-trash/2026-11-07/y.txt", "just expired")
-	writeFile(t, f.dstDir, ".wfs-trash/2026-11-08/z.txt", "boundary kept")
-	writeFile(t, f.dstDir, ".wfs-trash/2026-12-01/w.txt", "recent")
-	writeFile(t, f.dstDir, ".wfs-trash/not-a-date/v.txt", "unknown")
+	writeFile(t, f.dstDir, ".starfilesync-trash/2026-10-01/x.txt", "old")
+	writeFile(t, f.dstDir, ".starfilesync-trash/2026-11-07/y.txt", "just expired")
+	writeFile(t, f.dstDir, ".starfilesync-trash/2026-11-08/z.txt", "boundary kept")
+	writeFile(t, f.dstDir, ".starfilesync-trash/2026-12-01/w.txt", "recent")
+	writeFile(t, f.dstDir, ".starfilesync-trash/not-a-date/v.txt", "unknown")
 	res := f.run()
 	if res.Status != "success" {
 		t.Fatalf("status=%q msg=%q err=%v", res.Status, res.Message, res.Err)
 	}
 	for rel, want := range map[string]bool{
-		".wfs-trash/2026-10-01/x.txt": false,
-		".wfs-trash/2026-11-07/y.txt": false,
-		".wfs-trash/2026-11-08/z.txt": true,
-		".wfs-trash/2026-12-01/w.txt": true,
-		".wfs-trash/not-a-date/v.txt": true,
+		".starfilesync-trash/2026-10-01/x.txt": false,
+		".starfilesync-trash/2026-11-07/y.txt": false,
+		".starfilesync-trash/2026-11-08/z.txt": true,
+		".starfilesync-trash/2026-12-01/w.txt": true,
+		".starfilesync-trash/not-a-date/v.txt": true,
 	} {
 		if _, ok := readFile(t, f.dstDir, rel); ok != want {
 			t.Errorf("%s exists=%v want %v", rel, ok, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(f.dstDir, ".wfs-trash/2026-10-01")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.dstDir, ".starfilesync-trash/2026-10-01")); !os.IsNotExist(err) {
 		t.Errorf("expired dir not removed: %v", err)
 	}
 }
@@ -329,17 +329,17 @@ func TestMirror_TrashNotMirroredAway(t *testing.T) {
 	if res := f.run(); res.Status != "success" {
 		t.Fatalf("first run status=%q err=%v", res.Status, res.Err)
 	}
-	if _, ok := readFile(t, f.dstDir, ".wfs-trash/2026-12-08/b.txt"); !ok {
+	if _, ok := readFile(t, f.dstDir, ".starfilesync-trash/2026-12-08/b.txt"); !ok {
 		t.Fatal("b.txt not in trash after first run")
 	}
-	// 第二次运行：关闭回收站也不能删掉 .wfs-trash。
+	// 第二次运行：关闭回收站也不能删掉 .starfilesync-trash。
 	f.options.TrashDays = 0
 	res := f.run()
 	if res.Status != "success" {
 		t.Fatalf("second run status=%q err=%v", res.Status, res.Err)
 	}
-	if _, ok := readFile(t, f.dstDir, ".wfs-trash/2026-12-08/b.txt"); !ok {
-		t.Fatal(".wfs-trash mirrored away")
+	if _, ok := readFile(t, f.dstDir, ".starfilesync-trash/2026-12-08/b.txt"); !ok {
+		t.Fatal(".starfilesync-trash mirrored away")
 	}
 	if res.Deleted != 0 {
 		t.Errorf("Deleted=%d want 0", res.Deleted)
@@ -438,7 +438,7 @@ func TestMirror_TrashIsServerSideMove(t *testing.T) {
 	if res := f.run(); res.Status != "success" {
 		t.Fatalf("status=%q err=%v", res.Status, res.Err)
 	}
-	after, err := os.Stat(filepath.Join(f.dstDir, ".wfs-trash", "2026-12-08", "gone.txt"))
+	after, err := os.Stat(filepath.Join(f.dstDir, ".starfilesync-trash", "2026-12-08", "gone.txt"))
 	if err != nil {
 		t.Fatalf("trash file missing: %v", err)
 	}

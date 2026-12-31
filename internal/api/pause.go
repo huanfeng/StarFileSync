@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/huanfeng/wind-filesync/internal/store"
+	"github.com/huanfeng/starfilesync/internal/store"
 )
 
 // pausedKey 是 settings 中全局暂停的键，值 "1"/"0"，重启后保持。

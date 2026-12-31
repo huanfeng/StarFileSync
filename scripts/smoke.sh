@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# 端到端冒烟：启动 wfs（Docker 镜像或宿主二进制），走完 setup→端点→仓库→任务→运行→快照，
+# 端到端冒烟：启动 starfilesync（Docker 镜像或宿主二进制），走完 setup→端点→仓库→任务→运行→快照，
 # 最后用独立构建的 kopia CLI 连接仓库确认能看到快照。
-# SMOKE_MODE=docker（默认，需先 make docker）| binary（使用 bin/wfs，需先 make build）
+# SMOKE_MODE=docker（默认，需先 make docker）| binary（使用 bin/starfilesync，需先 make build）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="${SMOKE_MODE:-docker}"
 PASS="smoke-password-123"
 REPO_PASS="smoke-repo-pass"
-NAME="wfs-smoke-$$"
+NAME="starfilesync-smoke-$$"
 TMP="$(mktemp -d)"
 PORT="${SMOKE_PORT:-$((20000 + RANDOM % 20000))}"
 BASE="http://127.0.0.1:$PORT"
@@ -34,7 +34,7 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$TMP/data" "$TMP/src/sub" "$TMP/repo" "$TMP/msrc" "$TMP/mdst"
-echo "hello wfs" >"$TMP/src/a.txt"
+echo "hello starfilesync" >"$TMP/src/a.txt"
 echo "nested file" >"$TMP/src/sub/b.txt"
 head -c 200000 /dev/urandom >"$TMP/src/c.bin"
 chmod 755 "$TMP" "$TMP/src" "$TMP/src/sub"
@@ -50,12 +50,12 @@ if [ "$MODE" = docker ]; then
     --add-host=host.docker.internal:host-gateway \
     -v "$TMP/data:/data" -v "$TMP/src:/src:ro" -v "$TMP/repo:/repo" \
     -v "$TMP/msrc:/msrc:ro" -v "$TMP/mdst:/mdst" \
-    wind-filesync:dev >/dev/null
+    starfilesync:dev >/dev/null
 else
   SRC_PATH="$TMP/src"; REPO_PATH="$TMP/repo"; MSRC_PATH="$TMP/msrc"; MDST_PATH="$TMP/mdst"
   HOOK_HOST=127.0.0.1; HOOK_BIND=127.0.0.1
-  [ -x "$ROOT/bin/wfs" ] || fail "缺少 bin/wfs，请先 make build"
-  "$ROOT/bin/wfs" --data-dir "$TMP/data" --listen "127.0.0.1:$PORT" >"$TMP/wfs.log" 2>&1 &
+  [ -x "$ROOT/bin/starfilesync" ] || fail "缺少 bin/starfilesync，请先 make build"
+  "$ROOT/bin/starfilesync" --data-dir "$TMP/data" --listen "127.0.0.1:$PORT" >"$TMP/starfilesync.log" 2>&1 &
   PID=$!
 fi
 
@@ -73,7 +73,7 @@ echo "== 等待服务就绪"
 for i in $(seq 1 50); do
   curl -fsS "$BASE/api/setup/status" >/dev/null 2>&1 && break
   sleep 0.3
-  [ "$i" = 50 ] && { [ "$MODE" = docker ] && docker logs "$NAME" || cat "$TMP/wfs.log"; fail "服务未就绪"; }
+  [ "$i" = 50 ] && { [ "$MODE" = docker ] && docker logs "$NAME" || cat "$TMP/starfilesync.log"; fail "服务未就绪"; }
 done
 
 echo "== 前端与 API 404"
@@ -116,6 +116,26 @@ SNAP=$(curl_j GET "/api/repos/$REPO/snapshots" | jget 'd[0]["id"]')
 curl_j GET "/api/repos/$REPO/snapshots/$SNAP/ls" | grep -q 'a.txt' || fail "快照浏览未见 a.txt"
 curl -fsS -b "$JAR" "$BASE/api/repos/$REPO/recovery" | grep -q 'kopia repo connect' || fail "恢复信息缺失"
 
+echo "== 完整性校验"
+curl_j POST "/api/repos/$REPO/verify" >/dev/null
+ok=""
+for i in $(seq 1 60); do
+  ok=$(curl_j GET /api/repos | jget "(lambda r: '' if r['busy'] or not r['lastVerify'] else r['lastVerify']['ok'])([x for x in d if x['id']=='$REPO'][0])")
+  [ -n "$ok" ] && break
+  sleep 0.5
+done
+[ "$ok" = True ] || fail "校验应通过，实际 '$ok'"
+
+echo "== 多源任务：目录 + 单个文件"
+XTASK=$(curl_j POST /api/tasks "{\"name\":\"x1\",\"sourcePaths\":[\"$SRC_PATH/sub\",\"$SRC_PATH/a.txt\"],\"targetRepoIds\":[\"$REPO\"],\"schedule\":{\"kind\":\"manual\"},\"excludes\":[],\"retention\":null,\"enabled\":true}" | jget 'd["id"]')
+curl_j POST "/api/tasks/$XTASK/run" >/dev/null
+for i in $(seq 1 60); do
+  st=$(curl_j GET "/api/runs?task=$XTASK" | jget "d[0]['status']+':'+str(d[0]['files']) if d and d[0]['status']!='running' else ''")
+  [ -n "$st" ] && break
+  sleep 0.5
+done
+[ "$st" = success:2 ] || fail "多源任务应成功并包含 2 个文件，实际 '$st'"
+
 echo "== kopia CLI 兜底验证"
 export KOPIA_CHECK_FOR_UPDATES=false
 (cd "$(go env GOMODCACHE)/github.com/kopia/kopia@v0.23.1" && go build -o "$TMP/kopia" .)
@@ -136,7 +156,7 @@ wait_run() { # taskId expectedRunCount
   done
   echo "timeout"; return 1
 }
-count_files() { find "$1" -type f -not -path '*/.wfs-trash/*' | wc -l; }
+count_files() { find "$1" -type f -not -path '*/.starfilesync-trash/*' | wc -l; }
 
 echo "== 镜像：本机目录 → 本机目录"
 for i in $(seq 1 100); do echo "file $i" >"$TMP/msrc/f$i.txt"; done
