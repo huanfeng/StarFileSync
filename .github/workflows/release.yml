@@ -3,7 +3,7 @@ name: Release
 # 推送 v* 标签时构建并发布：
 #   - GitHub Release：Windows zip（引擎 + 托盘）、Linux amd64/arm64 tar.gz、SHA256SUMS
 #   - ghcr.io/huanfeng/starfilesync 的 amd64 + arm64 镜像
-# scoop 清单由 scoop-bucket 的定时任务按 autoupdate 自动跟进，这里不需要通知它。
+#   - 通知 scoop-bucket 更新清单（需要 secret SCOOP_TOKEN：对 huanfeng/scoop-bucket 有 contents 写权限的 PAT）
 on:
   push:
     tags: ['v*']
@@ -157,3 +157,22 @@ jobs:
           sha256sum -- *.zip *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag ./*
+
+  scoop:
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    steps:
+      # 桶里的清单是手写的（带快捷方式和说明），这个事件只更新其中的版本、地址和校验值
+      - env:
+          VERSION: ${{ needs.check.outputs.version }}
+          TOKEN: ${{ secrets.SCOOP_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::没有设置 SCOOP_TOKEN，scoop 清单未更新"
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $TOKEN" \
+            https://api.github.com/repos/huanfeng/scoop-bucket/dispatches \
+            -d "{\"event_type\":\"update-installer-manifest\",\"client_payload\":{\"app\":\"starfilesync\",\"version\":\"$VERSION\"}}"
