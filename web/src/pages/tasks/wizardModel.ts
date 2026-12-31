@@ -34,7 +34,7 @@ export interface WizardState {
 
 export const defaultBackupSubPath = 'starfilesync-backup'
 
-export const defaultMirrorOptions: MirrorOptions = { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 30 }
+export const defaultMirrorOptions: MirrorOptions = { deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 30 }
 
 export const defaultRetention: Retention = { keepLatest: 10, keepHourly: 24, keepDaily: 7, keepWeekly: 4, keepMonthly: 12 }
 
@@ -120,12 +120,13 @@ export function isSourceValid(s: WizardState, remote: boolean): boolean {
 }
 
 /** 高级选项里镜像参数的校验错误（备份模式没有约束）；全部合法时各项为 undefined */
-export function advancedErrors(s: WizardState): { deleteMinFiles?: string; deleteRatio?: string; trashDays?: string } {
+export function advancedErrors(s: WizardState): { deleteMinFiles?: string; deleteRatio?: string; changeRatio?: string; trashDays?: string } {
   if (s.mode !== 'mirror') return {}
   const m = s.mirror
-  const e: { deleteMinFiles?: string; deleteRatio?: string; trashDays?: string } = {}
+  const e: { deleteMinFiles?: string; deleteRatio?: string; changeRatio?: string; trashDays?: string } = {}
   if (!(m.deleteMinFiles >= 1)) e.deleteMinFiles = '至少为 1'
   if (!(m.deleteRatio > 0)) e.deleteRatio = '须大于 0'
+  if (!(m.changeRatio > 0 && m.changeRatio <= 1)) e.changeRatio = '须大于 0 且不超过 100'
   if (!(m.trashDays >= 0 && m.trashDays <= 3650)) e.trashDays = '须在 0 到 3650 之间'
   return e
 }

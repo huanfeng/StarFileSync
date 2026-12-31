@@ -85,7 +85,7 @@ describe('buildTaskInput', () => {
     const got = buildTaskInput({ ...backupState(), mode: 'mirror' }, null)
     expect(got.mode).toBe('mirror')
     expect(got.mirrorTargets).toEqual([{ endpointId: 'e2', subPath: 'm' }])
-    expect(got.mirror).toEqual({ deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 30 })
+    expect(got.mirror).toEqual({ deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 30 })
     expect('targetRepoIds' in got).toBe(false)
     expect('retention' in got).toBe(false)
   })
@@ -147,7 +147,7 @@ describe('stateFromTask', () => {
       sourcePath: '/src',
       targetRepoIds: [],
       mirrorTargets: [{ endpointId: 'e1', subPath: 'x' }],
-      mirror: { deleteMinFiles: 20, deleteRatio: 0.25, trashDays: 7 },
+      mirror: { deleteMinFiles: 20, deleteRatio: 0.25, changeRatio: 0.3, trashDays: 7 },
       watch: true,
       schedule: { kind: 'daily', at: '03:00' },
       excludes: ['*.tmp'],
@@ -157,7 +157,7 @@ describe('stateFromTask', () => {
     const s = stateFromTask(t)
     expect(s.mode).toBe('mirror')
     expect(s.mirrorTargets).toEqual([{ endpointId: 'e1', subPath: 'x' }])
-    expect(s.mirror).toEqual({ deleteMinFiles: 20, deleteRatio: 0.25, trashDays: 7 })
+    expect(s.mirror).toEqual({ deleteMinFiles: 20, deleteRatio: 0.25, changeRatio: 0.3, trashDays: 7 })
     expect(s.schedule).toEqual({ kind: 'daily', at: '03:00' })
     expect(buildTaskInput(s, null).mirrorTargets).toEqual([{ endpointId: 'e1', subPath: 'x' }])
   })

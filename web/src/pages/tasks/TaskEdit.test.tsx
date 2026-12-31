@@ -19,7 +19,7 @@ const repos: Repo[] = [
 const mirrorTask: Task = {
   id: 't1', name: '照片镜像', mode: 'mirror', sourceEndpointId: '', sourcePath: '/photos',
   targetRepoIds: [], mirrorTargets: [{ endpointId: 'e2', subPath: 'photos' }],
-  mirror: { deleteMinFiles: 50, deleteRatio: 0.25, trashDays: 0 }, watch: true,
+  mirror: { deleteMinFiles: 50, deleteRatio: 0.25, changeRatio: 0.3, trashDays: 0 }, watch: true,
   schedule: { kind: 'manual' }, excludes: ['*.tmp'], retention: null, enabled: true,
 }
 const backupTask: Task = {
@@ -60,7 +60,7 @@ describe('TaskEdit 镜像', () => {
   it('回显删除比例为百分比，模式只读，修改后提交只带镜像字段', async () => {
     const update = vi.spyOn(api, 'updateTask').mockResolvedValue(mirrorTask)
     renderAt('/tasks/t1')
-    const pct = await screen.findByLabelText('且超过 X%')
+    const pct = await screen.findByLabelText('删除超过 X%')
     expect(pct).toHaveValue(25)
     expect(screen.getByLabelText('至少 N 个文件')).toHaveAttribute('min', '1')
     expect(screen.queryByRole('radio', { name: /^备份/ })).not.toBeInTheDocument()
@@ -115,7 +115,8 @@ describe('TaskEdit 来源切换与高级选项约束', () => {
 
   it.each([
     ['至少 N 个文件', '0', '至少为 1'],
-    ['且超过 X%', '0', '须大于 0'],
+    ['删除超过 X%', '0', '须大于 0'],
+    ['改写超过 X%', '101', '须大于 0 且不超过 100'],
     ['回收站保留天数', '4000', '须在 0 到 3650 之间'],
   ])('%s 不合法时显示原因并禁用保存', async (label, value, msg) => {
     renderAt('/tasks/t1')

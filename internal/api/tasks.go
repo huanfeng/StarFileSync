@@ -32,6 +32,7 @@ type mirrorTargetDTO struct {
 type mirrorOptionsDTO struct {
 	DeleteMinFiles int     `json:"deleteMinFiles"`
 	DeleteRatio    float64 `json:"deleteRatio"`
+	ChangeRatio    float64 `json:"changeRatio"`
 	TrashDays      int     `json:"trashDays"`
 }
 
@@ -44,7 +45,7 @@ type taskDTO struct {
 	SourcePaths      []string          `json:"sourcePaths"` // 非空为多源任务（本机目录或文件），此时 sourcePath 为空
 	TargetRepoIDs    []string          `json:"targetRepoIds"`
 	MirrorTargets    []mirrorTargetDTO `json:"mirrorTargets"`
-	Mirror           mirrorOptionsDTO  `json:"mirror"` // 已补默认值（50 / 0.1）
+	Mirror           mirrorOptionsDTO  `json:"mirror"` // 已补默认值（50 / 0.1 / 0.3）
 	Watch            bool              `json:"watch"`
 	Schedule         schedule.Spec     `json:"schedule"`
 	Excludes         []string          `json:"excludes"`
@@ -61,7 +62,7 @@ func toTaskDTO(t store.Task) taskDTO {
 	d := taskDTO{ID: t.ID, Name: t.Name, Mode: string(mode), SourceEndpointID: t.SourceEndpointID, SourcePath: t.SourcePath,
 		SourcePaths:   append([]string{}, t.SourcePaths...),
 		TargetRepoIDs: t.TargetRepoIDs, MirrorTargets: make([]mirrorTargetDTO, 0, len(t.MirrorTargets)),
-		Mirror: mirrorOptionsDTO{o.DeleteMinFiles, o.DeleteRatio, o.TrashDays}, Watch: t.Watch,
+		Mirror: mirrorOptionsDTO{o.DeleteMinFiles, o.DeleteRatio, o.ChangeRatio, o.TrashDays}, Watch: t.Watch,
 		Schedule: t.Schedule, Excludes: t.Excludes, Enabled: t.Enabled}
 	for _, mt := range t.MirrorTargets {
 		d.MirrorTargets = append(d.MirrorTargets, mirrorTargetDTO{mt.EndpointID, mt.SubPath})
@@ -253,10 +254,13 @@ func (s *Server) buildMirror(ctx context.Context, q taskReq, t *store.Task, srcL
 		if o.DeleteRatio < 0 || o.DeleteRatio > 1 {
 			return badf("mirror.deleteRatio must be within (0, 1] (0 means default)")
 		}
+		if o.ChangeRatio < 0 || o.ChangeRatio > 1 {
+			return badf("mirror.changeRatio must be within (0, 1] (0 means default)")
+		}
 		if o.TrashDays < 0 || o.TrashDays > 3650 {
 			return badf("mirror.trashDays must be within 0..3650")
 		}
-		t.Mirror = store.MirrorOptions{DeleteMinFiles: o.DeleteMinFiles, DeleteRatio: o.DeleteRatio, TrashDays: o.TrashDays}
+		t.Mirror = store.MirrorOptions{DeleteMinFiles: o.DeleteMinFiles, DeleteRatio: o.DeleteRatio, ChangeRatio: o.ChangeRatio, TrashDays: o.TrashDays}
 	}
 
 	repos, err := s.d.Store.ListRepos(ctx)

@@ -244,7 +244,7 @@ func TestMirror_SkipGuard(t *testing.T) {
 	f := newFixture(t)
 	writeN(t, f.dstDir, 200)
 	writeN(t, f.srcDir, 100)
-	f.options.SkipGuard = true
+	f.options.SkipGuard, f.options.ApprovedDeletes = true, 100
 	res := f.run()
 	if res.Status != "success" {
 		t.Fatalf("status=%q msg=%q err=%v", res.Status, res.Message, res.Err)

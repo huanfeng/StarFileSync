@@ -20,7 +20,7 @@ export interface AdvancedSectionProps {
   collapsible?: boolean
 }
 
-/** 高级选项：排除规则、删除防护、回收站（镜像）、保留策略（备份） */
+/** 高级选项：排除规则、误删与改写防护、回收站（镜像）、保留策略（备份） */
 export function AdvancedSection({ state, onChange, collapsible = false }: AdvancedSectionProps) {
   const [open, setOpen] = useState(!collapsible)
   const bodyId = useId()
@@ -67,8 +67,8 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
       {state.mode === 'mirror' ? (
         <>
           <div className="flex flex-col gap-2">
-            <span className="text-[13px] font-medium">删除防护</span>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <span className="text-[13px] font-medium">误删与改写防护</span>
+            <div className="grid gap-4 sm:grid-cols-3">
               <FormField label="至少 N 个文件" error={err.deleteMinFiles}>
                 <Input
                   type="number"
@@ -77,7 +77,7 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
                   onChange={(e) => onChange({ mirror: { ...m, deleteMinFiles: Number(e.target.value) } })}
                 />
               </FormField>
-              <FormField label="且超过 X%" hint="默认 10%" error={err.deleteRatio}>
+              <FormField label="删除超过 X%" hint="默认 10%" error={err.deleteRatio}>
                 <Input
                   type="number"
                   min={0.1}
@@ -87,10 +87,19 @@ function AdvancedBody({ state, onChange }: { state: WizardState; onChange(patch:
                   onChange={(e) => onChange({ mirror: { ...m, deleteRatio: Number(e.target.value) / 100 } })}
                 />
               </FormField>
+              <FormField label="改写超过 X%" hint="默认 30%；100 = 不检查" error={err.changeRatio}>
+                <Input
+                  type="number"
+                  min={0.1}
+                  max={100}
+                  step="any"
+                  value={Math.round(m.changeRatio * 10000) / 100}
+                  onChange={(e) => onChange({ mirror: { ...m, changeRatio: Number(e.target.value) / 100 } })}
+                />
+              </FormField>
             </div>
             <p className="text-xs text-muted">
-              计划删除的文件数同时达到「至少 N 个」且超过目标现有文件的 X% 时，任务暂停并等待确认（N 至少为 1，比例须大于
-              0；不改动则默认 50 个、10%）
+              计划删除或改写（内容有变化）的文件多于 N 个，并且超过目标现有文件的 X% 时，任务暂停并等待确认，防止误删或文件被批量加密后同步过去
             </p>
           </div>
           <FormField

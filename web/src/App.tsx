@@ -11,6 +11,7 @@ import { Settings } from './pages/Settings'
 import { Runs } from './pages/Runs'
 import { TaskEdit } from './pages/tasks/TaskEdit'
 import { TaskList } from './pages/tasks/TaskList'
+import { TrashPage } from './pages/tasks/TrashPage'
 import { TaskWizard } from './pages/tasks/TaskWizard'
 
 export default function App() {
@@ -24,6 +25,7 @@ export default function App() {
           <Route path="tasks" element={<TaskList />} />
           <Route path="tasks/new" element={<TaskWizard />} />
           <Route path="tasks/:id" element={<TaskEdit />} />
+          <Route path="tasks/:id/trash" element={<TrashPage />} />
           <Route path="browse" element={<BrowseRedirect />} />
           <Route path="runs" element={<Runs />} />
           <Route path="storage" element={<Storage />} />

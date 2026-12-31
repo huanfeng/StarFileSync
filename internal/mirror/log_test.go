@@ -59,7 +59,7 @@ func TestPlan_DryRunIsSilent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, n, err := plan(fctx, f.src, f.dst)
+	d, _, n, err := plan(fctx, f.src, f.dst)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}

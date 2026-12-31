@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { FolderSearch, Pencil, Play, Plus, Trash2, X } from 'lucide-react'
+import { ArchiveRestore, FolderSearch, Pencil, Play, Plus, Trash2, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -157,6 +157,11 @@ export function TaskList() {
                       {t.mode === 'backup' && (
                         <RowAction label="浏览版本" onClick={() => navigate(`/repos/${encodeURIComponent(t.targetRepoIds[0] ?? '')}?task=${encodeURIComponent(t.id)}`)}>
                           <FolderSearch className="size-4" />
+                        </RowAction>
+                      )}
+                      {t.mode === 'mirror' && (
+                        <RowAction label="回收站" onClick={() => navigate(`/tasks/${t.id}/trash`)}>
+                          <ArchiveRestore className="size-4" />
                         </RowAction>
                       )}
                       <RowAction label="删除" onClick={() => remove(t)}>

@@ -24,7 +24,7 @@ const task = {
   sourcePath: '/src',
   targetRepoIds: ['r1'],
   mirrorTargets: [],
-  mirror: { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 },
+  mirror: { deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 0 },
   watch: false,
   schedule: { kind: 'manual' as const },
   excludes: [],

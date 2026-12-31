@@ -23,7 +23,7 @@ afterEach(() => vi.restoreAllMocks())
 function createdTask(): Task {
   return {
     id: 't1', name: 'x', mode: 'backup', sourceEndpointId: '', sourcePath: '/src', targetRepoIds: [],
-    mirrorTargets: [], mirror: { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 }, watch: false,
+    mirrorTargets: [], mirror: { deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 0 }, watch: false,
     schedule: { kind: 'manual' }, excludes: [], retention: null, enabled: true,
   }
 }

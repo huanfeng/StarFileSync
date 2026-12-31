@@ -35,16 +35,21 @@ type MirrorTarget struct {
 type MirrorOptions struct {
 	DeleteMinFiles int     `json:"deleteMinFiles"`
 	DeleteRatio    float64 `json:"deleteRatio"`
-	TrashDays      int     `json:"trashDays"` // 0 = 关闭回收站
+	// ChangeRatio 是改写防护比例：内容将被替换的文件数 > DeleteMinFiles 且 > 此比例 × 目标文件数时拦截；1 = 关闭。
+	ChangeRatio float64 `json:"changeRatio"`
+	TrashDays   int     `json:"trashDays"` // 0 = 关闭回收站
 }
 
-// WithDefaults 返回补全默认值（50 / 0.10）后的副本。
+// WithDefaults 返回补全默认值（50 / 0.10 / 0.30）后的副本。
 func (o MirrorOptions) WithDefaults() MirrorOptions {
 	if o.DeleteMinFiles == 0 {
 		o.DeleteMinFiles = 50
 	}
 	if o.DeleteRatio == 0 {
 		o.DeleteRatio = 0.10
+	}
+	if o.ChangeRatio == 0 {
+		o.ChangeRatio = 0.30
 	}
 	return o
 }

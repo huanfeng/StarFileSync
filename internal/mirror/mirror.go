@@ -14,6 +14,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -56,10 +57,13 @@ type Options struct {
 	Excludes       []string // gitignore 风格排除规则（同备份），内部翻译为 rclone 过滤规则
 	DeleteMinFiles int      // 计划删除数须 > 此值才可能触发防护
 	DeleteRatio    float64  // 且 > DeleteRatio × 目标现有文件数
-	TrashDays      int      // >0 时启用回收站并按天数清理；0 关闭
-	SkipGuard      bool     // 跳过删除防护（用户确认后的单次运行）
-	// ApprovedDeletes 是用户确认时被拦下的计划删除数 D。SkipGuard 且 >0 时，
-	// 实际删除上限为 D + max(10, D/10)，超出则运行失败；为 0 时不设上限（仅供直接调用）。
+	// ChangeRatio >0 时启用改写防护：计划替换内容的文件数 > DeleteMinFiles 且 > ChangeRatio × 目标现有文件数时拦截
+	// （大量文件被加密或损坏时，删除防护看不出来）。
+	ChangeRatio float64
+	TrashDays   int  // >0 时启用回收站并按天数清理；0 关闭
+	SkipGuard   bool // 跳过删除防护（用户确认后的单次运行）
+	// ApprovedDeletes 是用户确认时被拦下的计划删除数 D。SkipGuard 时
+	// 实际删除上限为 D + max(10, D/10)，超出则运行失败；因改写被拦时 D 可以是 0，同样有上限。
 	ApprovedDeletes int64
 	Now             func() time.Time
 	// NewDstFs 在目标端点上打开 "<目标根>/<sub>" 的 Fs（与 dst 同一 rclone 配置名）。
@@ -80,6 +84,7 @@ type Result struct {
 	Checks                    int64
 	Bytes                     int64
 	PlannedDeletes, DestFiles int64 // 防护预演得到的 D 与 N（SkipGuard 时为 0）
+	PlannedChanges            int64 // 防护预演得到的将被替换内容的文件数
 	// ErrorCount 是失败时最后一次 sync 尝试的错误数（rclone 统计）；失败但统计为 0 时计 1。
 	ErrorCount int64
 	// FailedPaths 是最后一次尝试中出错的路径（相对源/目标根，最多 maxFailedPaths 个），
@@ -154,20 +159,26 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 
 	var res Result
 	maxDelete := int64(-1)
-	if opt.SkipGuard && opt.ApprovedDeletes > 0 {
+	if opt.SkipGuard {
 		maxDelete = opt.ApprovedDeletes + max(10, opt.ApprovedDeletes/10)
 	}
 	if !opt.SkipGuard {
-		d, n, err := plan(fctx, src, dst)
+		d, c, n, err := plan(fctx, src, dst)
 		if err != nil {
 			return errResult(ctx, fmt.Errorf("删除防护预演失败: %w", err))
 		}
-		res.PlannedDeletes, res.DestFiles = d, n
+		res.PlannedDeletes, res.PlannedChanges, res.DestFiles = d, c, n
 		limit := opt.DeleteRatio * float64(n)
 		if d > int64(opt.DeleteMinFiles) && float64(d) > limit {
 			res.Status = StatusBlocked
 			res.Message = fmt.Sprintf("计划删除 %d 个文件，目标端现有 %d 个文件，超过防护阈值（>%d 个且 >%.0f%%），已暂停，等待确认",
 				d, n, opt.DeleteMinFiles, opt.DeleteRatio*100)
+			return res
+		}
+		if opt.ChangeRatio > 0 && c > int64(opt.DeleteMinFiles) && float64(c) > opt.ChangeRatio*float64(n) {
+			res.Status = StatusBlocked
+			res.Message = fmt.Sprintf("计划改写 %d 个文件，目标端现有 %d 个文件，超过防护阈值（>%d 个且 >%.0f%%），已暂停，等待确认。请先检查源文件是否正常",
+				c, n, opt.DeleteMinFiles, opt.ChangeRatio*100)
 			return res
 		}
 		// 纵深防御：预演与正式运行之间源若再缩水，rclone 会在超出允许删除数时报错。
@@ -177,6 +188,10 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	rctx, ci := fs.AddConfig(fctx)
 	ci.BackupDir = backupDir
 	ci.MaxDelete = maxDelete
+	if backupDir != "" {
+		ci.MaxDelete = -1 // 启用回收站时 rclone 的删除计数偏大，只用 deletes 限制
+	}
+	deletes := &deleteCap{limit: maxDelete, files: map[string]struct{}{}}
 	// 目标不区分大小写（SMB、Windows/macOS 本地盘）时，源里只改了大小写的文件
 	// 会被当作同一个文件而跳过，目标保留旧名；FixCase 让 rclone 把目标改成源的大小写。
 	ci.FixCase = true
@@ -191,7 +206,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 	var errs attemptErrors
 	for attempt := 1; ; attempt++ {
 		actx := rctx
-		if maxDelete >= 0 {
+		if maxDelete >= 0 && backupDir == "" {
 			var aci *fs.ConfigInfo
 			actx, aci = fs.AddConfig(rctx)
 			aci.MaxDelete = max(maxDelete-total.Deletes, 0)
@@ -204,13 +219,17 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 					TransferredBytes: base.TransferredBytes + q.TransferredBytes, Deletes: base.Deletes + q.Deletes})
 			}
 		}
-		p, errs, err = syncOnce(actx, src, dst, cb)
+		wctx, exceeded := deletes.watch(actx)
+		p, errs, err = syncOnce(wctx, src, dst, cb)
+		if exceeded() {
+			err = errTooManyDeletes
+		}
 		total.TransferredFiles += p.TransferredFiles
 		total.TransferredBytes += p.TransferredBytes
 		total.Deletes += p.Deletes
 		total.CheckedFiles = p.CheckedFiles
 		if err == nil || ctx.Err() != nil || fserrors.IsFatalError(err) || fserrors.IsNoRetryError(err) ||
-			attempt >= syncAttempts || (maxDelete >= 0 && total.Deletes >= maxDelete) {
+			attempt >= syncAttempts || (maxDelete >= 0 && backupDir == "" && total.Deletes >= maxDelete) {
 			break
 		}
 		slog.Warn("mirror: sync failed, retrying", "attempt", attempt, "err", err)
@@ -223,8 +242,11 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 		}
 	}
 	res.Transferred, res.Deleted, res.Checks, res.Bytes = total.TransferredFiles, total.Deletes, total.CheckedFiles, total.TransferredBytes
+	if backupDir != "" {
+		res.Deleted = min(res.Deleted, deletes.count())
+	}
 	if err != nil {
-		if opt.SkipGuard && opt.ApprovedDeletes > 0 && fserrors.IsFatalError(err) && total.Deletes >= maxDelete {
+		if opt.SkipGuard && (errors.Is(err, errTooManyDeletes) || fserrors.IsFatalError(err) && total.Deletes >= maxDelete) {
 			err = fmt.Errorf("实际删除超过已确认的数量（已确认 %d 个，上限 %d 个），已中止: %w", opt.ApprovedDeletes, maxDelete, err)
 		}
 		r := errResult(ctx, fmt.Errorf("镜像失败：%w", err))
@@ -237,7 +259,7 @@ func Run(ctx context.Context, src, dst fs.Fs, opt Options, onProgress func(Progr
 			}
 		}
 		r.Transferred, r.Deleted, r.Checks, r.Bytes = res.Transferred, res.Deleted, res.Checks, res.Bytes
-		r.PlannedDeletes, r.DestFiles = res.PlannedDeletes, res.DestFiles
+		r.PlannedDeletes, r.PlannedChanges, r.DestFiles = res.PlannedDeletes, res.PlannedChanges, res.DestFiles
 		return r
 	}
 
@@ -282,11 +304,12 @@ func syncOnce(ctx context.Context, src, dst fs.Fs, onProgress func(Progress)) (P
 	return snapshot(), errs, err
 }
 
-// plan 以 DryRun 在独立统计分组下预演一次 sync，返回计划删除数 D 与目标现有文件数 N。
+// plan 以 DryRun 在独立统计分组下预演一次 sync，返回计划删除数 D、计划改写数 C 与目标现有文件数 N。
 // D 取 GetDeletes()（DryRun 下 DeleteFileWithBackupDir 仍计数）。
+// C 是两端都存在但内容不同的文件数，由 rclone 的逐文件比对回调统计（传输数还包含新增文件，不能用）。
 // N 不用 GetChecks()+D：rclone 的 checks 还计入目录（实测 200 文件/1 子目录时得 201），
 // 因此改为按过滤器列举目标端对象计数。
-func plan(ctx context.Context, src, dst fs.Fs) (d, n int64, err error) {
+func plan(ctx context.Context, src, dst fs.Fs) (d, c, n int64, err error) {
 	pctx, ci := fs.AddConfig(ctx)
 	ci.DryRun = true
 	ci.BackupDir = ""
@@ -296,15 +319,21 @@ func plan(ctx context.Context, src, dst fs.Fs) (d, n int64, err error) {
 	group := newGroupName()
 	pctx = accounting.WithStatsGroup(pctx, group)
 	defer deleteGroup(group)
+	var changed atomic.Int64
+	pctx = operations.WithLogger(pctx, func(_ context.Context, sigil operations.Sigil, src, _ fs.DirEntry, _ error) {
+		if _, isDir := src.(fs.Directory); sigil == operations.Differ && !isDir {
+			changed.Add(1)
+		}
+	})
 	if err := rsync.Sync(pctx, dst, src, false); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	d = accounting.Stats(pctx).GetDeletes()
 	n, err = countObjects(ctx, dst)
 	if err != nil {
-		return 0, 0, fmt.Errorf("统计目标端文件数: %w", err)
+		return 0, 0, 0, fmt.Errorf("统计目标端文件数: %w", err)
 	}
-	return d, n, nil
+	return d, changed.Load(), n, nil
 }
 
 // hasFiles 判断 f 下（受 ctx 过滤器约束）是否至少有一个文件。

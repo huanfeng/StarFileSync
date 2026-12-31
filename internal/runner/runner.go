@@ -290,6 +290,7 @@ func runMirror(ctx context.Context, m *repomgr.Manager, now func() time.Time, t 
 		Excludes:        t.Excludes,
 		DeleteMinFiles:  o.DeleteMinFiles,
 		DeleteRatio:     o.DeleteRatio,
+		ChangeRatio:     o.ChangeRatio,
 		TrashDays:       o.TrashDays,
 		SkipGuard:       skip,
 		ApprovedDeletes: approved,

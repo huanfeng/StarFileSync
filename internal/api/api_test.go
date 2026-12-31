@@ -721,6 +721,7 @@ type testTask struct {
 	Mirror struct {
 		DeleteMinFiles int     `json:"deleteMinFiles"`
 		DeleteRatio    float64 `json:"deleteRatio"`
+		ChangeRatio    float64 `json:"changeRatio"`
 		TrashDays      int     `json:"trashDays"`
 	} `json:"mirror"`
 	Watch bool `json:"watch"`
@@ -739,7 +740,7 @@ func TestAPI_MirrorTaskRoundTrip(t *testing.T) {
 	ep, _ := e.localEndpoint()
 	src := t.TempDir()
 	req := mirrorTask("m1", src, mt(ep, "/a/../mirror/"))
-	req["mirror"] = map[string]any{"deleteMinFiles": 10, "deleteRatio": 0.5, "trashDays": 7}
+	req["mirror"] = map[string]any{"deleteMinFiles": 10, "deleteRatio": 0.5, "changeRatio": 0.6, "trashDays": 7}
 	req["watch"] = true
 	var created testTask
 	e.call("POST", "/api/tasks", req, 201, &created)
@@ -747,14 +748,14 @@ func TestAPI_MirrorTaskRoundTrip(t *testing.T) {
 	e.call("GET", "/api/tasks/"+created.ID, nil, 200, &got)
 	if got.Mode != "mirror" || got.SourcePath != src || got.SourceEndpointID != "" || !got.Watch ||
 		len(got.MirrorTargets) != 1 || got.MirrorTargets[0].EndpointID != ep || got.MirrorTargets[0].SubPath != "mirror" ||
-		got.Mirror.DeleteMinFiles != 10 || got.Mirror.DeleteRatio != 0.5 || got.Mirror.TrashDays != 7 ||
+		got.Mirror.DeleteMinFiles != 10 || got.Mirror.DeleteRatio != 0.5 || got.Mirror.ChangeRatio != 0.6 || got.Mirror.TrashDays != 7 ||
 		got.TargetRepoIDs == nil || len(got.TargetRepoIDs) != 0 {
 		t.Fatalf("task = %+v", got)
 	}
 	// 未给 mirror 选项时返回默认值
 	var t2 testTask
 	e.call("POST", "/api/tasks", mirrorTask("m2", t.TempDir(), mt(ep, "other")), 201, &t2)
-	if t2.Mirror.DeleteMinFiles != 50 || t2.Mirror.DeleteRatio != 0.1 || t2.Mirror.TrashDays != 0 {
+	if t2.Mirror.DeleteMinFiles != 50 || t2.Mirror.DeleteRatio != 0.1 || t2.Mirror.ChangeRatio != 0.3 || t2.Mirror.TrashDays != 0 {
 		t.Fatalf("defaults = %+v", t2.Mirror)
 	}
 	// 旧客户端不带 mode：按 backup 处理
@@ -776,7 +777,7 @@ func TestAPI_MirrorTaskRoundTrip(t *testing.T) {
 	withRepos := mirrorTask("x", t.TempDir(), mt(ep, "z"))
 	withRepos["targetRepoIds"] = []string{r1.ID}
 	bad(withRepos)
-	for _, o := range []map[string]any{{"deleteMinFiles": -1}, {"deleteRatio": 1.5}, {"deleteRatio": -0.1}, {"trashDays": 4000}} {
+	for _, o := range []map[string]any{{"deleteMinFiles": -1}, {"deleteRatio": 1.5}, {"deleteRatio": -0.1}, {"changeRatio": 1.5}, {"changeRatio": -0.1}, {"trashDays": 4000}} {
 		m := mirrorTask("x", t.TempDir(), mt(ep, "z"))
 		m["mirror"] = o
 		bad(m)

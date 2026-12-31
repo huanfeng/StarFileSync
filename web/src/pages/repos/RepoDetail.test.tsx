@@ -13,7 +13,7 @@ afterEach(() => vi.restoreAllMocks())
 const repo1 = { id: 'r1', name: '仓库1', endpointId: 'e1', subPath: '', maintainer: true, createdAt: '', retentionWarning: false }
 const task: Task = {
   id: 't1', name: '文档备份', mode: 'backup', sourceEndpointId: '', sourcePath: '/src',
-  targetRepoIds: ['r1'], mirrorTargets: [], mirror: { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 },
+  targetRepoIds: ['r1'], mirrorTargets: [], mirror: { deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 0 },
   watch: false, schedule: { kind: 'manual' }, excludes: [], retention: null, enabled: true,
 }
 const snap = (id: string, source: string, startTime: string, extra: Partial<Snapshot> = {}): Snapshot => ({

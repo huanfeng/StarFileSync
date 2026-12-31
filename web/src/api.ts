@@ -72,6 +72,8 @@ export interface MirrorTarget {
 export interface MirrorOptions {
   deleteMinFiles: number
   deleteRatio: number
+  /** 改写防护比例；1 = 关闭 */
+  changeRatio: number
   trashDays: number
 }
 export interface Task {
@@ -156,6 +158,38 @@ export interface RestoreResult {
   files: number
   dirs: number
   bytes: number
+}
+
+export interface FileEntry {
+  path: string
+  name: string
+  size: number
+  modTime: string | null
+  isDir: boolean
+}
+/** 存储位置下一层目录的内容；连接失败时 error 非空 */
+export interface FileListing {
+  path: string
+  entries: FileEntry[]
+  truncated: boolean
+  notFound?: boolean
+  error?: string
+}
+export interface TrashRestoreInput {
+  endpointId: string
+  subPath: string
+  day: string
+  path: string
+  /** 空 = 还原到任务的源目录 */
+  destDir: string
+  overwrite: boolean
+}
+export interface TrashRestoreResult {
+  files: number
+  bytes: number
+  skipped: number
+  failed: number
+  firstError: string
 }
 
 export interface NotifyChannel {
@@ -267,6 +301,11 @@ export const api = {
   runTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/run`),
   confirmTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/confirm`),
   cancelTask: (id: string) => request<{ ok: boolean }>('POST', `/api/tasks/${id}/cancel`),
+
+  listEndpointFiles: (id: string, path: string) =>
+    request<FileListing>('GET', `/api/endpoints/${id}/files?path=${encodeURIComponent(path)}`),
+  restoreTrash: (taskId: string, body: TrashRestoreInput) =>
+    request<TrashRestoreResult>('POST', `/api/tasks/${taskId}/trash/restore`, body),
 
   listNotifyChannels: () => request<NotifyChannel[]>('GET', '/api/notify/channels'),
   createNotifyChannel: (c: NotifyChannelInput) => request<NotifyChannel>('POST', '/api/notify/channels', c),

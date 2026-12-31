@@ -37,7 +37,7 @@ describe('Storage', () => {
         sourcePath: '/photos',
         targetRepoIds: [],
         mirrorTargets: [{ endpointId: 'e1', subPath: 'photos' }],
-        mirror: { deleteMinFiles: 50, deleteRatio: 0.1, trashDays: 0 },
+        mirror: { deleteMinFiles: 50, deleteRatio: 0.1, changeRatio: 0.3, trashDays: 0 },
         watch: false,
         schedule: { kind: 'manual' },
         excludes: [],
