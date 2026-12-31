@@ -190,24 +190,9 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 	if now == nil {
 		now = time.Now
 	}
-	return &Runner{
-		st:  st,
-		now: now,
-		exec: func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, p func(backup.Progress)) backup.Result {
-			return backup.RunWith(ctx, m, t, repoID, opt, p)
-		},
-		mirrorExec: func(ctx context.Context, t store.Task, mt store.MirrorTarget, skip bool, approved int64, p func(mirror.Progress)) mirror.Result {
-			return runMirror(ctx, m, now, t, mt, skip, approved, p)
-		},
-		retain: func(ctx context.Context, t store.Task, repoID string) (int, error) {
-			return backup.ApplyTaskRetention(ctx, m, t, repoID)
-		},
-		maintain: func(ctx context.Context, repoID string) error {
-			return backup.Maintain(ctx, m, repoID)
-		},
-		verify: func(ctx context.Context, repoID string) (backup.VerifyResult, error) {
-			return backup.Verify(ctx, m, repoID, backup.VerifyReadPercent)
-		},
+	r := &Runner{
+		st:           st,
+		now:          now,
 		reload:       make(chan struct{}, 1),
 		events:       make(chan Event, eventBuffer),
 		tasks:        map[string]*taskState{},
@@ -215,6 +200,46 @@ func New(st *store.Store, m *repomgr.Manager, now func() time.Time) *Runner {
 		maintNext:    map[string]time.Time{},
 		maintRunning: map[string]bool{},
 		watchers:     map[string]*watchEntry{},
+	}
+	r.UseOps(LocalOps(m, now))
+	return r
+}
+
+// Ops 是 Runner 依赖的重活：默认在本进程执行（LocalOps），正式运行时由 worker 包放到子进程。
+type Ops struct {
+	Backup   func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, onProgress func(backup.Progress)) backup.Result
+	Mirror   func(ctx context.Context, t store.Task, target store.MirrorTarget, skipGuard bool, approvedDeletes int64, onProgress func(mirror.Progress)) mirror.Result
+	Retain   func(ctx context.Context, t store.Task, repoID string) (int, error)
+	Maintain func(ctx context.Context, repoID string) error
+	Verify   func(ctx context.Context, repoID string) (backup.VerifyResult, error)
+}
+
+// UseOps 替换执行方式。须在 Start 之前调用。
+func (r *Runner) UseOps(o Ops) {
+	r.exec, r.mirrorExec, r.retain, r.maintain, r.verify = o.Backup, o.Mirror, o.Retain, o.Maintain, o.Verify
+}
+
+// LocalOps 返回在本进程内执行的实现。now 为 nil 时使用 time.Now。
+func LocalOps(m *repomgr.Manager, now func() time.Time) Ops {
+	if now == nil {
+		now = time.Now
+	}
+	return Ops{
+		Backup: func(ctx context.Context, t store.Task, repoID string, opt backup.RunOptions, p func(backup.Progress)) backup.Result {
+			return backup.RunWith(ctx, m, t, repoID, opt, p)
+		},
+		Mirror: func(ctx context.Context, t store.Task, mt store.MirrorTarget, skip bool, approved int64, p func(mirror.Progress)) mirror.Result {
+			return runMirror(ctx, m, now, t, mt, skip, approved, p)
+		},
+		Retain: func(ctx context.Context, t store.Task, repoID string) (int, error) {
+			return backup.ApplyTaskRetention(ctx, m, t, repoID)
+		},
+		Maintain: func(ctx context.Context, repoID string) error {
+			return backup.Maintain(ctx, m, repoID)
+		},
+		Verify: func(ctx context.Context, repoID string) (backup.VerifyResult, error) {
+			return backup.Verify(ctx, m, repoID, backup.VerifyReadPercent)
+		},
 	}
 }
 

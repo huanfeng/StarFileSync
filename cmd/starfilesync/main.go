@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -24,12 +25,17 @@ import (
 	"github.com/huanfeng/starfilesync/internal/runner"
 	"github.com/huanfeng/starfilesync/internal/store"
 	"github.com/huanfeng/starfilesync/internal/webui"
+	"github.com/huanfeng/starfilesync/internal/worker"
 )
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
 		fmt.Println(version)
 		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == worker.Command {
+		limitMemory(workerMemoryLimit)
+		os.Exit(worker.Main())
 	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "错误:", err)
@@ -40,13 +46,44 @@ func main() {
 // version 由 -ldflags "-X main.version=..." 注入。
 var version = "dev"
 
-// defaultMemoryLimit 是未设置 GOMEMLIMIT 时的软内存上限（见 docs/perf-baseline.md）。
-const defaultMemoryLimit = 768 << 20
+// 软内存上限（未设置 GOMEMLIMIT 时）。备份、镜像、校验在子进程里执行，跑完即退出；
+// 常驻进程只在浏览、恢复备份时用到较多内存。测量见 docs/perf-baseline.md。
+const (
+	workerMemoryLimit = 256 << 20
+	serverMemoryLimit = 256 << 20
+)
+
+func limitMemory(n int64) {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(n)
+	}
+}
+
+// trimMemory 定期把用完的内存还给系统：浏览、恢复备份会让堆涨到上限附近，
+// 而 Go 在空闲时归还得很慢，常驻进程会长时间占着。
+func trimMemory(ctx context.Context) {
+	const (
+		interval  = 2 * time.Minute
+		threshold = 32 << 20
+	)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		if m.HeapInuse+m.HeapIdle-m.HeapReleased > threshold {
+			debug.FreeOSMemory()
+		}
+	}
+}
 
 func run() error {
-	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(defaultMemoryLimit)
-	}
+	limitMemory(serverMemoryLimit)
 	cfg, err := config.Load(os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "配置错误:", err)
@@ -101,6 +138,12 @@ func run() error {
 		return err
 	}
 	rn := runner.New(st, mgr, time.Now)
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("确定程序路径: %w", err)
+	}
+	rn.UseOps(worker.Client{Exe: exe, DataDir: cfg.DataDir}.Ops())
+	go trimMemory(ctx)
 	rn.SetPaused(paused)
 	nt := notify.New(st, notify.DefaultSenders(), time.Now)
 	nt.SetNodeName(cfg.NodeName)

@@ -1,6 +1,6 @@
 [package]
 name = "starfilesync-tray"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "StarFileSync 桌面托盘"
 publish = false
